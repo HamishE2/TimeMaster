@@ -107,6 +107,11 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   <body>
     <div id="root"></div>
     <script type="module">
+      // The Mac app has no browser file pickers; it supplies its own.
+      if (window.__TAURI__) {
+        const { installMacFilePickers } = await import('/src/lib/macFiles.js');
+        installMacFilePickers();
+      }
       const supportsRequiredFileAccess =
         typeof window.showOpenFilePicker === 'function'
         && typeof window.showSaveFilePicker === 'function';

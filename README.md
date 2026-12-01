@@ -28,3 +28,11 @@ npm run build
 ```
 
 The production build is a single static HTML file (`dist/index.html`). GitHub Pages serves it from https://hamishe2.github.io/TimeMaster/ (deployed by `.github/workflows/pages.yml` on every push to `main`). The app makes no network requests for application data.
+
+## Mac app
+
+`src-tauri/` wraps the same build in a small Mac app (Tauri), so TimeMaster can autosave straight to a local file, such as `TimeMaster.json` in your synced OneDrive folder, without Chrome or Edge. Inside the app, `src/lib/macFiles.js` supplies the file pickers that Safari's engine lacks; everything else is shared with the web build.
+
+- Build locally (needs Rust and Xcode command line tools): `npx @tauri-apps/cli@2 icon public/favicon.svg`, then `npx @tauri-apps/cli@2 build`.
+- Signed and notarised build: run the **Build Mac app** workflow (or push a `mac-v*` tag). It needs the repository secrets `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (an app-specific password) and `APPLE_TEAM_ID`.
+- The app can read and write files only inside your home folder.

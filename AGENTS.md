@@ -3,6 +3,7 @@
 - `index.html` loads `src/main.jsx`, which mounts `src/App.jsx`. App owns workspace state, persistence coordination, and layout. React UI lives in `src/components/`, with styles in `src/index.css` and `src/filePersistence.css` (the Financials view and costing picker use `src/financials.css`).
 - Setup dialogs (project editor, add a line, CSV import, frontloading, historical usage) are stepped: one question per step with large choice buttons and fields and Back / Next. Step pills are buttons that jump to a step (pass `onJump`); a new setup can only be finished once every step has been opened, while edits (`editing`) start with every step opened. Ticks use `src/components/CheckIcon.jsx`, never a typed ✓. Build them from `src/components/StepForm.jsx` (`StepDialog`, `StepSection`, `ChoiceGroup`, `BigField`, `RemainderRow`, `ReviewList`, `StepNote`), styled by the `cfg-*` classes in `src/stepForm.css`.
 - Put domain logic in `src/lib/` and cover it in `tests/run-tests.mjs`. The jsdom App smoke test lives in `tests/App.test.jsx`.
+- The Mac app (`src-tauri/`, Tauri) loads the same build; `src/lib/macFiles.js` provides `showOpenFilePicker`/`showSaveFilePicker` there, and IndexedDB stores its handles as `{ macPath }`.
 - Vite builds the offline app into `dist/index.html`. GitHub Pages serves `dist/` (deployed by `.github/workflows/pages.yml` on push to `main`). The workspace stays local through IndexedDB and optional JSON file attachment.
 
 ## Workspace data
