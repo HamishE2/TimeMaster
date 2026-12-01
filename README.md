@@ -35,5 +35,6 @@ The production build is a single static HTML file (`dist/index.html`). GitHub Pa
 
 - Build and install locally (needs Rust and Xcode command line tools): quit TimeMaster, then `npm run mac:install`. It builds `TimeMaster.app`, signs it for this Mac, replaces the copy in `/Applications` and removes the build copy so only one TimeMaster shows in Spotlight and Launchpad.
 - Online-only OneDrive files can only be opened while the OneDrive app is running. To keep `TimeMaster.json` available offline, right-click its folder in Finder and choose **Always Keep on This Device**.
-- Signed and notarised build: run the **Build Mac app** workflow (or push a `mac-v*` tag). It needs the repository secrets `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (an app-specific password) and `APPLE_TEAM_ID`.
+- Download: every change merged into `main` publishes a new [TimeMaster.app.zip](https://github.com/HamishE2/TimeMaster/releases/download/mac-latest/TimeMaster.app.zip) on the `mac-latest` release (pull requests attach it to their **Build Mac app** run). Unzip it and move `TimeMaster.app` to Applications.
+- Developer ID signing and notarisation happen automatically once the repository has the secrets `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD` (an app-specific password) and `APPLE_TEAM_ID`.
 - The app can read and write files only inside your home folder.
