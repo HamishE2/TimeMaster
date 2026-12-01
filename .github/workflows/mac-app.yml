@@ -1,0 +1,76 @@
+name: Build Mac app
+
+# Every change gets a Mac build. Pull requests attach TimeMaster.app.zip to
+# the run; pushes to main replace it on the mac-latest release, whose link
+# never changes:
+# https://github.com/HamishE2/TimeMaster/releases/download/mac-latest/TimeMaster.app.zip
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: npm ci
+
+      # Signed with the Developer ID and notarised when the Apple secrets are
+      # set; otherwise signed for any Mac without an Apple account ("-").
+      - name: Build TimeMaster.app (Apple silicon and Intel)
+        env:
+          CERT: ${{ secrets.APPLE_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          ID: ${{ secrets.APPLE_ID }}
+          PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -n "$CERT" ] && [ -n "$IDENTITY" ]; then
+            export APPLE_CERTIFICATE="$CERT" APPLE_CERTIFICATE_PASSWORD="$CERT_PASSWORD" APPLE_SIGNING_IDENTITY="$IDENTITY"
+            if [ -n "$ID" ]; then
+              export APPLE_ID="$ID" APPLE_PASSWORD="$PASSWORD" APPLE_TEAM_ID="$TEAM"
+            fi
+          fi
+          npx --yes @tauri-apps/cli@2 build --target universal-apple-darwin --bundles app
+
+      - name: Zip TimeMaster.app
+        run: |
+          cd src-tauri/target/universal-apple-darwin/release/bundle/macos
+          codesign --verify --strict TimeMaster.app
+          ditto -c -k --keepParent TimeMaster.app "$GITHUB_WORKSPACE/TimeMaster.app.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TimeMaster.app
+          path: TimeMaster.app.zip
+
+      - name: Publish to the mac-latest release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete mac-latest --cleanup-tag --yes --repo "$GITHUB_REPOSITORY" || true
+          gh release create mac-latest TimeMaster.app.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "TimeMaster for Mac (latest)" \
+            --notes "Built from ${GITHUB_SHA::7} on main. Unzip and move TimeMaster.app to Applications. If macOS says it can't check the app, right-click it and choose Open."

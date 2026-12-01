@@ -1,4 +1,5 @@
 import { SCHEMA_VERSION, migrateBackup } from './utils.js';
+import { isMacApp, saveDownload } from './macFiles.js';
 
 // The attached file is a plain copy of the workspace. The browser copy
 // (IndexedDB) is the working copy and is always saved; writing the file
@@ -27,7 +28,17 @@ export const supportsFileSystemAccess = () =>
 // Saves a Blob through a temporary download link. The link is attached to the
 // page while it is clicked (older Firefox ignores detached links) and the
 // object URL outlives the click long enough for slower browsers to read it.
+// In the Mac app, where WebKit refuses downloads, it asks where to save.
 export function downloadBlob(blob, name) {
+  if (isMacApp()) {
+    saveDownload(blob, name).catch((error) =>
+      window.__TAURI__.dialog.message(
+        `${name} could not be saved: ${error?.message || error}`,
+        { title: 'TimeMaster', kind: 'error' },
+      ),
+    );
+    return;
+  }
   const anchor = document.createElement('a');
   anchor.href = URL.createObjectURL(blob);
   anchor.download = name;

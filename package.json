@@ -9,7 +9,8 @@
     "test": "node tests/run-tests.mjs && vitest run",
     "lint": "eslint .",
     "format": "prettier --write src/",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "mac:install": "sh scripts/install-mac-app.sh"
   },
   "dependencies": {
     "react": "^19.2.6",

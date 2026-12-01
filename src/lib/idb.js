@@ -1,3 +1,5 @@
+import { reviveMacHandle, storableHandle } from './macFiles.js';
+
 const DB_NAME = 'ResourcingTrackerDB';
 const DB_VERSION = 1;
 const STORE_NAME = 'SessionStore';
@@ -73,7 +75,10 @@ export async function saveSessionToIdb(record) {
       tx.objectStore(STORE_NAME).put(value, 'currentSession');
       settle(tx, resolve, reject);
     });
-  return writeSessionRecord(put, record);
+  return writeSessionRecord(put, {
+    ...record,
+    fileHandle: storableHandle(record.fileHandle),
+  });
 }
 
 export async function loadSessionFromIdb() {
@@ -82,7 +87,14 @@ export async function loadSessionFromIdb() {
     const tx = db.transaction(STORE_NAME, 'readonly');
     const store = tx.objectStore(STORE_NAME);
     const request = store.get('currentSession');
-    request.onsuccess = () => resolve(request.result || null);
+    request.onsuccess = () => {
+      const session = request.result || null;
+      resolve(
+        session?.fileHandle
+          ? { ...session, fileHandle: reviveMacHandle(session.fileHandle) }
+          : session,
+      );
+    };
     request.onerror = () => reject(request.error);
     tx.onabort = () => reject(tx.error);
   });

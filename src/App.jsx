@@ -28,6 +28,7 @@ import {
   workspaceSignature,
   writeHandle,
 } from './lib/backupService.js';
+import { isMacApp } from './lib/macFiles.js';
 import { loadSessionFromIdb, saveSessionToIdb } from './lib/idb.js';
 import ProjectModal from './components/ProjectModal.jsx';
 import ImportModal from './components/ImportModal.jsx';
@@ -1044,6 +1045,27 @@ export default function App() {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
+  // The Mac app's window close skips beforeunload, so write pending edits to
+  // the attached file before the window goes.
+  useEffect(() => {
+    if (!dirty || !isMacApp()) return;
+    let unlisten = null,
+      cancelled = false;
+    window.__TAURI__.window
+      .getCurrentWindow()
+      .onCloseRequested(async () => {
+        clearTimeout(autoSaveTimer.current);
+        // Let a save that is already writing finish, then write the rest.
+        for (let i = 0; saveInFlight.current && i < 100; i += 1)
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        if (!saveBlocked.current) await saveAttachedFile().catch(() => {});
+      })
+      .then((stop) => (cancelled ? stop() : (unlisten = stop)));
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [dirty, saveAttachedFile]);
 
   const saveStatusText =
     fileStatus === 'saving'
