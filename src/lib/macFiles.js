@@ -16,6 +16,16 @@ const JSON_FILTER = [{ name: 'TimeMaster JSON', extensions: ['json'] }];
 
 const baseName = (path) => path.split('/').pop();
 
+// An online-only OneDrive file can only be read once OneDrive downloads it;
+// with the OneDrive app closed the read times out (macOS error 60).
+function onlineOnlyError(error, path) {
+  const message = String(error?.message || error);
+  if (!/os error 60|timed out/i.test(message)) return error;
+  return new Error(
+    `${baseName(path)} is stored online only and could not be downloaded. Open the OneDrive app (and sign in if asked), or in Finder right-click the file and choose Always Keep on This Device, then try again.`,
+  );
+}
+
 function makeHandle(path) {
   return {
     kind: 'file',
@@ -23,10 +33,12 @@ function makeHandle(path) {
     macPath: path,
     async getFile() {
       const { fs } = window.__TAURI__;
-      const [text, info] = await Promise.all([
-        fs.readTextFile(path),
-        fs.stat(path),
-      ]);
+      let text, info;
+      try {
+        [text, info] = await Promise.all([fs.readTextFile(path), fs.stat(path)]);
+      } catch (error) {
+        throw onlineOnlyError(error, path);
+      }
       const mtime = info.mtime ? new Date(info.mtime).getTime() : Date.now();
       return {
         name: baseName(path),
@@ -78,8 +90,47 @@ export const storableHandle = (handle) =>
 
 const abort = () => new DOMException('No file was chosen.', 'AbortError');
 
+// Tauri adds the plugin globals (fs, dialog, opener) a moment after
+// window.__TAURI__ itself, so wait for them before deciding anything.
+export async function waitForMacPlugins(timeoutMs = 3000) {
+  const ready = () =>
+    window.__TAURI__?.fs && window.__TAURI__?.dialog && window.__TAURI__?.opener;
+  const start = Date.now();
+  while (!ready() && Date.now() - start < timeoutMs)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  return Boolean(ready());
+}
+
+// WebKit in the Mac app cancels every download, so a download becomes a
+// Save dialog followed by a direct write. Resolves to false when cancelled.
+export async function saveDownload(blob, name) {
+  const { dialog, fs } = window.__TAURI__;
+  const extension = name.includes('.') ? name.split('.').pop() : '';
+  const path = await dialog.save({
+    defaultPath: name,
+    filters: extension
+      ? [{ name: extension.toUpperCase(), extensions: [extension] }]
+      : undefined,
+  });
+  if (!path) return false;
+  await fs.writeTextFile(path, await blob.text());
+  return true;
+}
+
+// The Mac app has no browser tabs: links open in the default browser.
+function installMacLinks() {
+  const { opener } = window.__TAURI__;
+  window.open = (url) => {
+    const href = new URL(String(url), window.location.href).href;
+    if (/^(https?|mailto):/i.test(href))
+      opener.openUrl(href).catch((error) => console.error(error));
+    return null;
+  };
+}
+
 export function installMacFilePickers() {
   if (!isMacApp()) return;
+  installMacLinks();
   const { dialog } = window.__TAURI__;
   window.showOpenFilePicker = async () => {
     const path = await dialog.open({

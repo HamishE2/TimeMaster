@@ -24,3 +24,7 @@ Backups/
 *.sln
 *.sw?
 .env*
+
+# Tauri
+src-tauri/target
+src-tauri/gen

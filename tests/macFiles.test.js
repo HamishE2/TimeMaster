@@ -3,18 +3,27 @@ import {
   installMacFilePickers,
   reviveMacHandle,
   storableHandle,
+  waitForMacPlugins,
 } from '../src/lib/macFiles.js';
-import { readHandle, writeHandle } from '../src/lib/backupService.js';
+import {
+  downloadBlob,
+  readHandle,
+  writeHandle,
+} from '../src/lib/backupService.js';
 
 // A fake Tauri: an in-memory disk plus scripted dialog answers.
-let disk, answers;
+let disk, answers, opened, nativeOpen;
 beforeEach(() => {
   disk = new Map();
   answers = [];
+  opened = [];
+  nativeOpen = window.open;
   window.__TAURI__ = {
+    opener: { openUrl: async (url) => void opened.push(url) },
     dialog: {
       open: async () => answers.shift() ?? null,
       save: async () => answers.shift() ?? null,
+      message: async () => {},
     },
     fs: {
       readTextFile: async (p) => {
@@ -35,6 +44,7 @@ afterEach(() => {
   delete window.__TAURI__;
   delete window.showOpenFilePicker;
   delete window.showSaveFilePicker;
+  window.open = nativeOpen;
 });
 
 const PATH = '/Users/h/OneDrive/TimeMaster.json';
@@ -83,4 +93,33 @@ test('browser handles pass through untouched', () => {
   expect(storableHandle(browserHandle)).toBe(browserHandle);
   delete window.__TAURI__;
   expect(reviveMacHandle(browserHandle)).toBe(browserHandle);
+});
+
+test('waits for the Tauri plugin globals, which arrive after __TAURI__', async () => {
+  const { fs } = window.__TAURI__;
+  delete window.__TAURI__.fs;
+  setTimeout(() => (window.__TAURI__.fs = fs), 50);
+  expect(await waitForMacPlugins(1000)).toBe(true);
+});
+
+test('downloads become a Save dialog and a direct write', async () => {
+  answers.push('/Users/h/Downloads/backup.json');
+  downloadBlob(new Blob(['{"a":1}']), 'backup.json');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(disk.get('/Users/h/Downloads/backup.json')).toBe('{"a":1}');
+});
+
+test('links open in the default browser', () => {
+  window.open('https://example.com/project/1', '_blank');
+  window.open('javascript:alert(1)');
+  expect(opened).toEqual(['https://example.com/project/1']);
+});
+
+test('an online-only OneDrive file gets a plain explanation', async () => {
+  window.__TAURI__.fs.readTextFile = async () => {
+    throw new Error('failed to read file: Operation timed out (os error 60)');
+  };
+  answers.push(PATH);
+  const [handle] = await window.showOpenFilePicker();
+  await expect(readHandle(handle)).rejects.toThrow(/stored online only/);
 });
