@@ -185,6 +185,7 @@ function ProjectSteps({
   );
   const [openedScope] = useState(applyScope);
   const [scopeChosen, setScopeChosen] = useState(false);
+  const [unlimitedChosen, setUnlimitedChosen] = useState(false);
   // Every phase the dialog has seen, in order; unticking one keeps it here
   // so it can be ticked again before saving.
   const [phaseList, setPhaseList] = useState(() => draft.tasks);
@@ -208,9 +209,11 @@ function ProjectSteps({
 
   const oneTime = draft.projectType === 'one-time';
   // An edit that never touches the hours keeps every week's plan as it is.
+  // Choosing Unlimited also takes off a monthly limit its box no longer shows.
   const keepSchedule =
     !!initial &&
     !scopeChosen &&
+    !(unlimitedChosen && draft.monthlyHours !== '') &&
     applyScope === openedScope &&
     !scheduleChanged(openedDraft, draft);
   // The saved project behind the draft: the one being edited or reused.
@@ -395,7 +398,9 @@ function ProjectSteps({
       draft.unlimited ? null : Number(draft.hours),
       draft.isBillable,
       keepSchedule ? 'keep' : applyScope,
-      oneTime || draft.monthlyHours === '' ? null : Number(draft.monthlyHours),
+      oneTime || draft.unlimited || draft.monthlyHours === ''
+        ? null
+        : Number(draft.monthlyHours),
       oneTime || draft.historicalMonthly === ''
         ? 0
         : Number(draft.historicalMonthly),
@@ -699,6 +704,7 @@ function ProjectSteps({
             value={draft.unlimited ? 'unlimited' : 'set'}
             onChange={(value) => {
               set({ unlimited: value === 'unlimited' });
+              setUnlimitedChosen(value === 'unlimited');
               if (value === 'unlimited')
                 setApplyScope(initial ? 'project' : 'onwards');
             }}
