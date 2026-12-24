@@ -33,10 +33,10 @@ Run `npm test && npm run lint && npm run build` before opening any PR. Every tas
 
 ## Mac app updates
 
-Every change ships a new Mac build as well as the web build.
+Every change ships in the web build. The Mac app is built only for a final version Hamish is going to install, never for each change.
 
-- On GitHub, `.github/workflows/mac-app.yml` builds `TimeMaster.app` (universal, zipped as `TimeMaster.app.zip`) for every pull request (as a run artifact) and on every push to `main`, where it replaces the `mac-latest` release. The download link never changes: https://github.com/HamishE2/TimeMaster/releases/download/mac-latest/TimeMaster.app.zip. Only the `.app` is built: no DMG. With the `APPLE_*` secrets set it is Developer ID signed and notarised; without them it is ad-hoc signed.
-- On Hamish's Mac, after a change is committed, run `npm run mac:install` (`scripts/install-mac-app.sh`) without asking. It builds the app, replaces `/Applications/TimeMaster.app` and deletes the build copy, so Spotlight and Launchpad list only one TimeMaster. Never leave a `TimeMaster.app` in `src-tauri/target`.
+- On GitHub, `.github/workflows/mac-app.yml` builds `TimeMaster.app` (universal, zipped as `TimeMaster.app.zip`) only when someone starts it by hand (Actions, **Build Mac app**, Run workflow). Run from `main`, it replaces the `mac-latest` release; run from another branch, it only attaches the zip to the run. Pull requests run the tests, lint and web build (`ci.yml`), which don't compile the Rust code in `src-tauri/`. The download link never changes: https://github.com/HamishE2/TimeMaster/releases/download/mac-latest/TimeMaster.app.zip. Only the `.app` is built: no DMG. With the `APPLE_*` secrets set it is Developer ID signed and notarised; without them it is ad-hoc signed.
+- On Hamish's Mac, run `npm run mac:install` (`scripts/install-mac-app.sh`) only for a final version he is going to install, not after each change. It builds the app, replaces `/Applications/TimeMaster.app` and deletes the build copy, so Spotlight and Launchpad list only one TimeMaster. Never leave a `TimeMaster.app` in `src-tauri/target`.
 - If TimeMaster is open the script stops before building. Don't quit the app yourself: tell Hamish it needs quitting, then run the script again.
 - Don't open the app or run `tauri dev` to check a change while Hamish is working: windows pop up over their work. Check with tests, lint, the build and `cargo check` instead, and open the app only when asked.
 - `npm run build` also refreshes `timemaster-entry.html` and `timemaster-redesigned.html`; commit them with the change.
