@@ -21,6 +21,7 @@ import {
   FileChangedError,
   FilePermissionError,
   allowRefresh,
+  askForAccess,
   backupPayload,
   checkUnchanged,
   chooseNewBackupHandle,
@@ -168,8 +169,9 @@ export default function App() {
     [fileStatus, setFileStatus] = useState('local'),
     [lastSavedAt, setLastSavedAt] = useState(null),
     [savedFileSignature, setSavedFileSignature] = useState(''),
-    // The attached file holds changes made elsewhere that nobody has agreed to
-    // replace. Kept with the browser copy, so no visit or tab saves over them.
+    // The attached file holds, or may hold, changes made elsewhere that nobody
+    // has agreed to replace. Kept with the browser copy, so no visit or tab
+    // saves over them.
     [fileChanged, setFileChanged] = useState(false);
   // Ctrl/Cmd Z undoes, Ctrl Shift Z or Ctrl Y redoes. Text fields keep their
   // own native undo so typing corrections are not hijacked.
@@ -231,6 +233,9 @@ export default function App() {
     // The workspace as another tab left it: that tab saves it to the file.
     fromOtherTab = useRef(null),
     syncTurn = useRef(0),
+    // Bumped whenever a stored copy is shown, so a save still waiting its turn
+    // cannot write what was here before it.
+    copiesShown = useRef(0),
     shown = useRef({ file: null, week, form: false }),
     latestSignature = useRef(workspaceSignature(empty));
   const saveLatest = useRef(null);
@@ -246,6 +251,7 @@ export default function App() {
         revision.current = session.revision;
         known.current = [...known.current, session.revision].slice(-50);
       }
+      copiesShown.current += 1;
       if (next.signature !== latestSignature.current) resetData(next.data);
       latestSignature.current = next.signature;
       const changed = Boolean(handle && session?.fileChanged);
@@ -963,23 +969,68 @@ export default function App() {
     setSavedFileSignature(signature);
     setLastSavedAt(landedAt);
   }, []);
+  // Stops every tab saving to the file until a person decides. Runs while this
+  // tab holds the file's turn: the next tab finds the stop in the browser copy.
+  const holdSaves = useCallback(async () => {
+    saveBlocked.current = true;
+    setFileChanged(true);
+    for (let stale = true; stale; ) {
+      const session = await loadSessionFromIdb().catch(() => null);
+      if (!session || session.fileChanged) return;
+      const next = uuid();
+      // Another tab's newer work stays unknown here until it is shown.
+      if (!isNewerSession(session, known.current))
+        known.current = [...known.current, next].slice(-50);
+      const result = await saveSessionToIdb(
+        { ...session, fileChanged: true, revision: next },
+        { known: [session.revision] },
+      ).catch(() => null);
+      stale = Boolean(result?.stale);
+    }
+  }, []);
   // Reads or replaces a file. When it is the attached one, that waits for a
   // save still writing to it, which would otherwise land afterwards.
-  const betweenSaves = async (handle, task) =>
-    (await sameFile(file, handle)) ? oneAtATime(task) : task();
-  const loadHandle = (handle, canSave) =>
-    betweenSaves(handle, async () => {
-      const result = { ...(await readHandle(handle)), canSave };
+  const betweenSaves = async (handle, task) => {
+    const attached = await sameFile(file, handle);
+    return attached ? oneAtATime(() => task(true)) : task(false);
+  };
+  // Asks for access and reads the file in one turn, and stores what it read
+  // before the turn ends. Access counts for every tab at once, so a tab with
+  // an older copy could otherwise save it over the file in between.
+  const loadHandle = (handle, allow) =>
+    betweenSaves(handle, async (attached) => {
+      let access, result;
+      try {
+        access = await allow(handle);
+        result = { ...(await readHandle(handle)), canSave: access.canSave };
+      } catch (error) {
+        if (attached && (access ?? error)?.regained) await holdSaves();
+        throw error;
+      }
+      if (attached) {
+        const next = uuid();
+        known.current = [...known.current, next].slice(-50);
+        // Showing it below stores it again, and reports a failure.
+        await saveSessionToIdb({
+          fileHandle: handle,
+          attachedName: result.name,
+          weekKey: shown.current.week,
+          data: backupPayload(result.data.projects, result.data.settings),
+          savedSignature: workspaceSignature(result.data),
+          lastSavedAt: result.lastModified ?? null,
+          revision: next,
+          fileChanged: false,
+        }).catch(() => {});
+      }
       return { name: result.name, paused: attachLoadedFile(result) };
     });
   const doOpenFile = async () => {
     try {
       const picked = await openBackup();
       if (picked.handle) {
-        const { name, paused } = await loadHandle(
-          picked.handle,
-          picked.canSave,
-        );
+        // Picking a file only lets the page read it. Ask to save to it now,
+        // while the browser still counts this as a click: autosave cannot ask.
+        const { name, paused } = await loadHandle(picked.handle, askForAccess);
         setNotice({
           type: 'success',
           text: `Opened ${name}.${paused || ' Edits will save back to this file.'}`,
@@ -1069,6 +1120,7 @@ export default function App() {
       saveQueued.current = false;
       setFileStatus('saving');
       const generation = fileGeneration.current,
+        copy = copiesShown.current,
         payload = backupPayload(data.projects, data.settings),
         signature = workspaceSignature(payload);
       try {
@@ -1077,25 +1129,37 @@ export default function App() {
           if (generation !== fileGeneration.current) return null;
           // Another tab may have saved newer work than this one holds.
           const session = await loadSessionFromIdb().catch(() => null);
-          if (isNewerSession(session, known.current)) return null;
+          if (
+            isNewerSession(session, known.current) ||
+            copy !== copiesShown.current
+          )
+            return null;
           return writeHandle(file, payload, {
             // Only a click may raise the browser's permission prompt.
             interactive: notify,
             onLate: (landedAt) => landedLate(file, signature, landedAt),
             // While saving was paused, the file may have been changed on
             // another computer. Never replace that without asking.
-            beforeWrite: (asked) =>
-              asked || saveBlocked.current
-                ? checkUnchanged(
-                    file,
-                    [savedFileSignature, signature, replacing].filter(Boolean),
-                  )
-                : null,
+            beforeWrite: async (asked) => {
+              if (!asked && !saveBlocked.current) return;
+              try {
+                await checkUnchanged(
+                  file,
+                  [savedFileSignature, signature, replacing].filter(Boolean),
+                );
+              } catch (error) {
+                await holdSaves();
+                throw error;
+              }
+            },
+            onUnanswered: holdSaves,
           });
         });
         // Another file was attached while this one was writing.
         if (generation !== fileGeneration.current) return false;
         if (!savedAt) {
+          // Already shown while this waited: its own status stands.
+          if (copy !== copiesShown.current) return false;
           setFileStatus('dirty');
           await showNewerSession();
           return false;
@@ -1117,9 +1181,10 @@ export default function App() {
           setFileStatus('permission');
           setNotice({ type: 'error', text: error.message });
         } else if (error instanceof FileChangedError) {
-          saveBlocked.current = true;
-          setFileChanged(true);
           setFileStatus('error');
+          await showNewerSession();
+          // The tab whose Save now found it asks; any other just waits.
+          if (!notify) return false;
           setConfirm({
             title: 'Replace newer changes in the file?',
             text: `${error.message} Saving now replaces those changes with the workspace shown here. To use the file’s changes instead, choose Cancel, then Refresh from file.`,
@@ -1148,7 +1213,7 @@ export default function App() {
         }
       }
     },
-    [data, file, landedLate, savedFileSignature, showNewerSession],
+    [data, file, holdSaves, landedLate, savedFileSignature, showNewerSession],
   );
   useEffect(() => {
     saveLatest.current = saveAttachedFile;
@@ -1156,8 +1221,7 @@ export default function App() {
   const doRefreshFile = async () => {
     if (!file) return;
     try {
-      const canSave = await allowRefresh(file),
-        { name, paused } = await loadHandle(file, canSave);
+      const { name, paused } = await loadHandle(file, allowRefresh);
       setNotice({
         type: 'success',
         text: `Refreshed from ${name}.${paused}`,
