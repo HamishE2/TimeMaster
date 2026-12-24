@@ -707,7 +707,8 @@ function allocate(total, weights, unit) {
 // used as given; the rest is shared by quantity ("3 QRGs and a user guide").
 // Parts still waiting for an answer go to NOT_COSTED until the person picks
 // an activity. Shares are in quarter hours where every activity can still
-// get one, otherwise in hundredths, and always sum to `hours`.
+// get one, otherwise in hundredths. They sum to `hours` to the hundredth: an
+// H:MM entry such as 1:20 (1.333…h) is shared as 1.33h.
 export function suggestSplit(hours, parts) {
   const total = Number(hours);
   if (!Number.isFinite(total) || total <= 0) return {};
@@ -746,7 +747,7 @@ export function suggestSplit(hours, parts) {
   }
   return (
     allocate(total, exact, 0.25) ||
-    allocate(total, exact, 0.01) ||
+    allocate(round2(total), exact, 0.01) ||
     { [[...exact].sort((a, b) => b[1] - a[1])[0][0]]: round2(total) }
   );
 }
