@@ -38,7 +38,7 @@ export async function downloadBlob(blob, name) {
       return await saveDownload(blob, name);
     } catch (error) {
       window.__TAURI__.dialog
-        .message(`${name} could not be saved: ${error?.message || error}`, {
+        .message(error.message, {
           title: 'TimeMaster',
           kind: 'error',
         })
@@ -72,8 +72,11 @@ export const PERMISSION_TIMEOUT_MS = 60000;
 
 export class FileUnresponsiveError extends Error {
   constructor(name) {
+    const [who, where] = isMacApp()
+      ? ['Your Mac', '']
+      : ['The browser', ' in this tab'];
     super(
-      `The browser stopped responding while reaching ${name || 'the attached file'}. Choose Reattach and save in File and pick the file again; your changes in this tab are kept.`,
+      `${who} stopped responding while reaching ${name || 'the attached file'}. Choose Reattach and save in File and pick the file again; your changes${where} are kept.`,
     );
     this.name = 'FileUnresponsiveError';
     this.code = FILE_UNRESPONSIVE_CODE;
@@ -93,7 +96,17 @@ export function withTimeout(promise, ms, name) {
 }
 
 export async function readHandle(handle, timeoutMs = FILE_TIMEOUT_MS) {
-  const file = await withTimeout(handle.getFile(), timeoutMs, handle.name);
+  const file = await withTimeout(
+    handle.getFile(),
+    timeoutMs,
+    handle.name,
+  ).catch((error) => {
+    // The Mac app may know why the file never answered.
+    throw (
+      (error?.code === FILE_UNRESPONSIVE_CODE && handle.stalledReadError?.()) ||
+      error
+    );
+  });
   const text = await withTimeout(file.text(), timeoutMs, handle.name);
   return {
     handle,
