@@ -11,7 +11,7 @@ import {
 import { afterEach, expect, test, vi } from 'vitest';
 import App from '../src/App.jsx';
 import { loadSessionFromIdb, saveSessionToIdb } from '../src/lib/idb.js';
-import { isVisible, weeklyPlan } from '../src/lib/utils.js';
+import { isVisible, monthlyPlan, weeklyPlan } from '../src/lib/utils.js';
 
 vi.mock('../src/lib/idb.js', () => ({
   loadSessionFromIdb: vi.fn(),
@@ -76,6 +76,35 @@ test('changing only the client keeps the plans set for other weeks', async () =>
   expect(saved.client).toBe('Contoso');
   expect(weeklyPlan(saved, WEEK)).toBe(10);
   expect(weeklyPlan(saved, NEXT)).toBe(4);
+});
+
+test('changing only the monthly or only the weekly hours keeps the other plans', async () => {
+  const planned = project({
+    monthlyResourcedHours: 40,
+    weeklyOverrides: { [NEXT]: 4 },
+    monthlyOverrides: { [NEXT]: 20 },
+  });
+  await open([planned]);
+  editProject();
+  step('Hours');
+  type('Monthly hours', '30');
+  step('Check');
+  const review = within(document.querySelector('.cfg-review'));
+  expect(review.getByText('Hours').nextSibling.textContent).toBe('10h a week');
+  finish('Save changes');
+  expect(weeklyPlan(latest()[0], WEEK)).toBe(10);
+  expect(weeklyPlan(latest()[0], NEXT)).toBe(4);
+  expect(monthlyPlan(latest()[0], NEXT)).toBe(30);
+  cleanup();
+  await open([planned]);
+  editProject();
+  step('Hours');
+  type('Hours a week', '12');
+  step('Check');
+  finish('Save changes');
+  expect(weeklyPlan(latest()[0], NEXT)).toBe(12);
+  expect(monthlyPlan(latest()[0], WEEK)).toBe(40);
+  expect(monthlyPlan(latest()[0], NEXT)).toBe(20);
 });
 
 test('choosing Entire project still makes every week the same', async () => {

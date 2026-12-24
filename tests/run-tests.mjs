@@ -339,6 +339,17 @@ test('the editor knows when its schedule was touched',()=>{
   assert.equal(ops.scheduleChanged(draft,{...draft,unlimited:true}),true);
   assert.equal(ops.scheduleChanged(draft,{...draft,durationDays:2}),true);
 });
+test('an edit names the plans it never touched',()=>{
+  const draft={projectType:'standard',unlimited:false,hours:'10',monthlyHours:'40'},
+    after=(change)=>ops.untouchedPlans(draft,{...draft,...change});
+  assert.equal(after({monthlyHours:'30'}),'weekly');
+  assert.equal(after({hours:'12'}),'monthly');
+  assert.equal(after({hours:'12',monthlyHours:'30'}),null);
+  assert.equal(after({unlimited:true}),null);
+  assert.equal(after({projectType:'one-time',hours:'12'}),null);
+  const p={...baseProject,resourcedHours:10,weeklyOverrides:{[NEXT]:4}};
+  assert.deepEqual(editProjectRecord(p,fields({monthly:30,keepPlans:'weekly'}),'project',W).weeklyOverrides,{[NEXT]:4});
+});
 test('a one-time project edited in its short last week keeps its full-week hours',()=>{
   const p=createProjectRecord(oneTime({durationWeeks:2,durationDays:2,remainderLimit:5}),'onwards',W,'o','now');
   assert.deepEqual(p.weeklyOverrides,{[W]:20,[NEXT]:20,'2026-07-27':5});

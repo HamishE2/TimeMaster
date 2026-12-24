@@ -9,6 +9,7 @@ import {
 import {
   oneTimeHours,
   scheduleChanged,
+  untouchedPlans,
   validateProjectDraft,
 } from '../lib/projectOperations.js';
 import { isGeneralTask, phaseHours } from '../lib/tasks.js';
@@ -214,12 +215,12 @@ function ProjectSteps({
     }));
 
   const oneTime = draft.projectType === 'one-time';
-  // An edit that never touches the hours keeps every week's plan as it is.
-  const keepSchedule =
-    !!initial &&
-    !scopeChosen &&
-    applyScope === openedScope &&
-    !scheduleChanged(openedDraft, draft);
+  // An edit that never touches the hours keeps every week's plan as it is, and
+  // one that only changes the monthly or the weekly hours keeps the other's.
+  const scopeUntouched =
+    !!initial && !scopeChosen && applyScope === openedScope;
+  const keepSchedule = scopeUntouched && !scheduleChanged(openedDraft, draft);
+  const keepPlans = scopeUntouched ? untouchedPlans(openedDraft, draft) : null;
   // The saved project behind the draft: the one being edited or reused.
   const source =
     initial || projects.find((project) => project.id === selectedExistingId);
@@ -420,6 +421,7 @@ function ProjectSteps({
       draft.durationDays,
       draft.remainderLimit === '' ? null : Number(draft.remainderLimit),
       { ...financeResult.value, projectworksUrl: projectworks.value ?? null },
+      keepPlans,
     );
     if (saved !== false) onClose();
   };
@@ -1091,7 +1093,7 @@ function ProjectSteps({
                 draft.unlimited
                   ? 'Unlimited'
                   : `${fmt(Number(draft.hours))}h a week${
-                      showSchedule && !keepSchedule
+                      showSchedule && !keepSchedule && keepPlans !== 'weekly'
                         ? `, ${scopeOptions.find((option) => option.value === applyScope)?.label.toLowerCase()}`
                         : ''
                     }`,

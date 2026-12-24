@@ -106,6 +106,24 @@ export const scheduleChanged = (before, after) =>
     'monthlyHours',
   ].some((field) => before[field] !== after[field]);
 
+// Which plans an edit to the schedule never touched, so saving it leaves them
+// alone: 'weekly', 'monthly', or null when both were edited or are replaced.
+export const untouchedPlans = (before, after) => {
+  if (
+    after.projectType === 'one-time' ||
+    before.projectType !== after.projectType
+  )
+    return null;
+  const weekly = ['unlimited', 'hours'].some(
+      (field) => before[field] !== after[field],
+    ),
+    monthly = before.monthlyHours !== after.monthlyHours;
+  if (weekly === monthly) return null;
+  if (monthly) return 'weekly';
+  // An unlimited project shows no monthly limit to keep.
+  return after.unlimited ? null : 'monthly';
+};
+
 const commonFields = (project, fields, week) => {
   const tasks = fields.tasks?.length
     ? fields.tasks
@@ -312,6 +330,14 @@ export function editProjectRecord(project, fields, scope, week) {
       next.visibleOnwardsFrom = week;
   }
 
+  const { keepPlans } = fields;
+  if (keepPlans === 'weekly') {
+    next.resourcedHours = project.resourcedHours;
+    next.weeklyOverrides = project.weeklyOverrides;
+  } else if (keepPlans === 'monthly') {
+    next.monthlyResourcedHours = project.monthlyResourcedHours;
+    next.monthlyOverrides = project.monthlyOverrides;
+  }
   return next;
 }
 

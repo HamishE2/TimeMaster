@@ -18,7 +18,7 @@
 - Cost logic lives in `src/lib/budget.js` (pure functions of the workspace, so undo just works). `migrateBackup` calls its `normaliseProjectFinance` and `normaliseFinanceSettings`; fields that were never set stay absent. Leave-day hours are not costed, matching the timesheet totals.
 
 - Every open tab shares the browser copy. Each stored session carries a `revision`; a tab only writes over a revision it has shown or written, and otherwise shows the newer copy (`src/lib/session.js`, checked inside the write in `src/lib/idb.js`). Attached-file saves run one tab at a time and re-check the revision first.
-- An edit that leaves the schedule alone is saved with the `keep` scope, so week-by-week plans are only rewritten when the hours, length or weeks were changed.
+- An edit that leaves the schedule alone is saved with the `keep` scope, so week-by-week plans are only rewritten when the hours, length or weeks were changed. An edit to only the monthly or only the weekly hours leaves the other's plans alone (`untouchedPlans`).
 
 ## Design workflow
 

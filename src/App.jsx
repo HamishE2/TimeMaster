@@ -656,6 +656,7 @@ export default function App() {
     durationDays = 0,
     remainderLimit = null,
     finance = null,
+    keepPlans = null,
   ) => {
     const fields = {
       name,
@@ -672,6 +673,7 @@ export default function App() {
       durationWeeks,
       durationDays,
       remainderLimit,
+      keepPlans,
     };
     const normal = name.trim().toLowerCase(),
       duplicate = data.projects.find(
