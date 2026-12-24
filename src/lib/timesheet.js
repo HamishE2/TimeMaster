@@ -3,12 +3,18 @@ import {
   EPSILON,
   capacityFor,
   hoursValue,
+  isVisible,
   projectMetrics,
   weekKeyFor,
   weeklyResourcedHours,
   WEEKLY_RESOURCING_CAPACITY,
 } from './utils.js';
-import { taskHoursForDay } from './taskLines.js';
+import {
+  revealWeekRecord,
+  setEntryRecord,
+  setTaskEntryRecord,
+} from './projectOperations.js';
+import { onlyPhaseFor, taskHoursForDay } from './taskLines.js';
 
 export function matchingProjects(visible, query, filter, week, leaveWeeks) {
   return visible.filter((p) => {
@@ -82,8 +88,10 @@ export function developmentEntryUpdates(
   visible,
   settings,
   remaining,
+  taskId = null,
 ) {
-  const updates = {};
+  const updates = {},
+    logged = taskId ? pd.taskEntries?.[taskId]?.[week] : pd.entries?.[week];
   for (const day of days.filter((d) => !leave.includes(d))) {
     const dayUsed = visible.reduce(
         (n, p) =>
@@ -98,12 +106,41 @@ export function developmentEntryUpdates(
       // entry or tips a full day over its capacity.
       add = Math.round(Math.min(space, remaining) * 100) / 100;
     if (add > EPSILON) {
-      updates[day] =
-        Math.round((hoursValue(pd.entries?.[week]?.[day]) + add) * 100) / 100;
+      updates[day] = Math.round((hoursValue(logged?.[day]) + add) * 100) / 100;
       remaining -= add;
     }
   }
   return updates;
+}
+
+// "Fill remaining": tops the week up to capacity on Professional Development.
+// Hidden that week, it is shown again for it, and any hours it already held
+// there count, so the week is never filled twice. With phases, the hours go to
+// a phase, since only phases have boxes on its timesheet.
+export function fillRemainingRecord(pd, week, days, leave, visible, settings) {
+  const hidden = !isVisible(pd, week),
+    shown = hidden ? revealWeekRecord(pd, week) : pd,
+    counted = hidden ? [...visible, shown] : visible,
+    taskId = onlyPhaseFor(shown, week)?.id ?? null,
+    { remaining } = timesheetTotals(counted, week, settings, leave);
+  return Object.entries(
+    developmentEntryUpdates(
+      shown,
+      week,
+      days,
+      leave,
+      counted,
+      settings,
+      Math.max(0, remaining),
+      taskId,
+    ),
+  ).reduce(
+    (project, [day, hours]) =>
+      taskId
+        ? setTaskEntryRecord(project, taskId, week, day, hours)
+        : setEntryRecord(project, week, day, hours),
+    shown,
+  );
 }
 
 // Weekly flex: a long day that makes up for shorter days in the same week is

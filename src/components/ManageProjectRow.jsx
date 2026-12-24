@@ -1,5 +1,6 @@
 /* eslint-disable react-hooks/set-state-in-effect */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { isUnlimited } from '../lib/utils.js';
 
 export default function ManageProjectRow({
@@ -14,10 +15,14 @@ export default function ManageProjectRow({
     isUnlimited(project) ? '' : (project.resourcedHours ?? ''),
   );
 
+  const hoursBox = useRef(null);
+  // Unlimited was just unticked and the hours are still to be typed.
+  const waitingForHours = useRef(false);
+
   useEffect(() => {
     setName(project.name);
     const nextUnlimited = isUnlimited(project);
-    setUnlimited(nextUnlimited);
+    setUnlimited(nextUnlimited && !waitingForHours.current);
     setHours(nextUnlimited ? '' : (project.resourcedHours ?? ''));
   }, [project]);
 
@@ -25,13 +30,16 @@ export default function ManageProjectRow({
     nextName = name,
     nextUnlimited = unlimited,
     nextHours = hours,
+    unlimitedChosen = false,
   ) => {
     const saved = updateProject(
       project.id,
       nextName,
       nextUnlimited ? null : nextHours,
+      unlimitedChosen,
     );
     if (saved === false) {
+      waitingForHours.current = false;
       setName(project.name);
       const projectUnlimited = isUnlimited(project);
       setUnlimited(projectUnlimited);
@@ -41,8 +49,12 @@ export default function ManageProjectRow({
   };
 
   const toggleUnlimited = (checked) => {
-    setUnlimited(checked);
-    save(name, checked, hours);
+    waitingForHours.current = !checked && hours === '';
+    flushSync(() => setUnlimited(checked));
+    // With no hours yet, go to their box. Leaving it blank, by clicking anywhere
+    // else, ticks this again, because the project is still unlimited.
+    if (waitingForHours.current) hoursBox.current.focus();
+    else save(name, checked, hours, checked);
   };
 
   return (
@@ -83,6 +95,7 @@ export default function ManageProjectRow({
       <div className="manage-hours-wrap">
         <label htmlFor={`manage-hours-${project.id}`}>Hours / week</label>
         <input
+          ref={hoursBox}
           id={`manage-hours-${project.id}`}
           type="number"
           className="manage-input-hours"
@@ -90,7 +103,10 @@ export default function ManageProjectRow({
           step="0.25"
           value={unlimited ? '' : hours}
           onChange={(event) => setHours(event.target.value)}
-          onBlur={() => save()}
+          onBlur={() => {
+            waitingForHours.current = false;
+            save();
+          }}
           onKeyDown={(event) =>
             event.key === 'Enter' && event.currentTarget.blur()
           }
@@ -102,6 +118,9 @@ export default function ManageProjectRow({
       <label
         className="manage-unlimited-toggle"
         title="Use an unlimited weekly plan"
+        // Leaving a blank hours box ticks this again; a click here must act on
+        // the box as it was seen.
+        onMouseDown={(event) => event.preventDefault()}
       >
         <input
           type="checkbox"

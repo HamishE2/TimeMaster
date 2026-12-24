@@ -1,5 +1,5 @@
 import { hasPhases, phasesOf } from './tasks.js';
-import { taskHoursForDay, taskLinesFor } from './taskLines.js';
+import { onlyPhaseFor, taskHoursForDay, taskLinesFor } from './taskLines.js';
 import { EPSILON, fmt } from './utils.js';
 
 // Quick entry: a one-line command bar for the timesheet.
@@ -287,12 +287,10 @@ export function resolveQuickEntry(parsed, context) {
     };
   let { project, task } = best.candidate;
   if (best.candidate.phased) {
-    const lines = taskLinesFor(project, week),
-      phases = phasesOf(project);
-    task = lines.length === 1 ? lines[0] : phases.length === 1 ? phases[0] : null;
+    task = onlyPhaseFor(project, week);
     if (!task)
       return {
-        error: `${project.name} has phases. Add one, like “${parsed.hours ?? 2}h ${parsed.terms[0]} ${phases[0].name.toLowerCase()}”.`,
+        error: `${project.name} has phases. Add one, like “${parsed.hours ?? 2}h ${parsed.terms[0]} ${phasesOf(project)[0].name.toLowerCase()}”.`,
       };
   }
   const taskId = task?.id ?? null,

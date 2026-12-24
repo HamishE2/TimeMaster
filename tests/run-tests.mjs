@@ -245,6 +245,7 @@ const gp=(extra={})=>({id:'g1',name:'Gen',budget:12000,resourcedHours:10,tasks:[
 test('unmatched or vague time is costed to the General bucket and flagged gently',()=>{const p=gp({notes:{general:{[W]:{0:'meeting'}}}});const f=B.projectFinance(p,{hourlyRate:100},W);assert.equal(f.generalCosting.hours,5);assert.equal(f.generalCosting.spent,500);assert.equal(f.generalCosting.amount,3000);assert.equal(f.generalCosting.bySource.default,5);assert.equal(f.review.length,1);assert.equal(f.review[0].check,true);const none=B.projectFinance(gp(),{hourlyRate:100},W);assert.equal(none.review[0].status,'no-note');assert.equal(none.review[0].check,false)});
 test('a manual pick wins over the note and is badged as picked',()=>{const p=N.setActivityTagRecord(gp({notes:{general:{[W]:{0:'int call'}}}}),null,W,0,'col');const f=B.projectFinance(p,{hourlyRate:100},W);assert.equal(f.activities[0].spent,500);assert.deepEqual(f.activities[0].bySource,{picked:5,auto:0,default:0,history:0});assert.equal(f.review.length,0);const matched=B.projectFinance(gp({notes:{general:{[W]:{0:'QRGs drafted'}}}}),{hourlyRate:100},W);assert.equal(matched.activities[1].bySource.auto,5)});
 test('split editor starts from the note or from the likeliest costing plus an empty row',()=>{const auto=M.resolveEntryActivities('3 QRGs and collateral development',acts,null,4);const rows=B.splitEditorRows(auto,acts,4);assert.ok(rows.length>=2);assert.ok(rows.every(r=>r.key));const vague=M.resolveEntryActivities('meeting',acts,null,5);assert.deepEqual(B.splitEditorRows(vague,acts,5),[{key:'col',hours:'5'},{key:'',hours:''}])});
+test('the split editor opens H:MM time ready to save',()=>{for(const time of ['1:20','0:40','1:50','0:05','2:50']){const total=parseHours(time).value;for(const [note,tag] of [['',null],['','col'],['3 QRGs and collateral development',null],['',{col:0.5,qrg:0.3}]]){const saved=B.commitSplitRows(B.splitEditorRows(M.resolveEntryActivities(note,acts,tag,total),acts,total),total);assert.equal(saved.error,undefined,`${time} ${note} ${JSON.stringify(tag)}`)}}});
 test('a manual split with a vague note costs each share and the remainder goes to General',()=>{const c=B.commitSplitRows([{key:'col',hours:'3'},{key:'qrg',hours:'1.5'},{key:'',hours:''}],5);assert.deepEqual(c.split,{col:3,qrg:1.5,none:0.5});assert.equal(c.remainder,0.5);const p=N.setActivityTagRecord(gp({notes:{general:{[W]:{0:'meeting'}}}}),null,W,0,c.split);const f=B.projectFinance(p,{hourlyRate:100},W);assert.equal(f.activities[0].spent,300);assert.equal(f.activities[1].spent,150);assert.equal(f.generalCosting.spent,50);assert.equal(f.spent,500);assert.equal(f.review.length,0)});
 test('a split may include General explicitly and repeated rows merge',()=>{assert.deepEqual(B.commitSplitRows([{key:'col',hours:'2'},{key:'none',hours:'1'},{key:'col',hours:'1'}],5).split,{col:3,none:2});assert.deepEqual(B.commitSplitRows([{key:'none',hours:'5'}],5).split,{none:5})});
 test('over-allocated or invalid splits are refused and nothing is saved',()=>{const over=B.commitSplitRows([{key:'col',hours:'4'},{key:'qrg',hours:'2'}],5);assert.equal(over.split,undefined);assert.equal(over.over,1);assert.match(over.error,/1h more/);assert.ok(B.commitSplitRows([{key:'col',hours:'-1'}],5).error);assert.ok(B.commitSplitRows([{key:'col',hours:'abc'}],5).error);assert.match(B.commitSplitRows([{key:'',hours:'2'}],5).error,/Choose/)});
@@ -319,6 +320,7 @@ test('other people’s history is dropped: it never lands in spend, General or a
 {
 const ops=await import('../src/lib/projectOperations.js');
 const {importProjects}=await import('../src/lib/projectImport.js');
+const T=await import('../src/lib/timesheet.js');
 const W='2026-07-13',PREV='2026-07-06',NEXT='2026-07-20',LATER='2026-08-24';
 const fields=(extra={})=>({name:'Plans',hours:10,isBillable:true,monthly:null,historical:0,client:'New client',code:'',status:'active',color:'#000',projectType:'standard',durationWeeks:1,durationDays:0,remainderLimit:null,...extra});
 const oneTime=(extra={})=>fields({projectType:'one-time',hours:20,...extra});
@@ -373,8 +375,44 @@ test('showing a finished one-time project on one week does not make it permanent
   const shown=ops.showProjectRecord(ended,W);
   assert.equal(isVisible(shown,W),true);
   assert.equal(isVisible(shown,NEXT),false);
+  // Nor does it fill in the weeks between its end and that week.
+  assert.deepEqual([PREV,'2026-06-08'].map((w)=>isVisible(shown,w)),[false,false]);
+  assert.equal(isVisible(shown,'2026-06-01'),true);
   // A standard project still comes back for good.
   assert.equal(isVisible(ops.showProjectRecord({...baseProject,hiddenOnwardsFrom:PREV},W),LATER),true);
+});
+test('making a project unlimited in Manage projects drops the monthly limit, except where a week has its own hours',()=>{
+  const p={...baseProject,resourcedHours:10,monthlyResourcedHours:40,weeklyOverrides:{[NEXT]:4,[LATER]:null},monthlyOverrides:{[PREV]:30,[NEXT]:20}};
+  const limits=(saved)=>[PREV,W,NEXT,LATER].map((w)=>monthlyPlan(saved,w));
+  assert.deepEqual(limits(ops.manageProjectRecord(p,'Plans',null)),[null,null,20,null]);
+  assert.equal(monthlyPlan(ops.manageProjectRecord({...p,monthlyOverrides:{}},'Plans',null),NEXT),40);
+  assert.deepEqual(limits(ops.manageProjectRecord(p,'Plans',12)),[30,40,20,40]);
+  // Already unlimited: only ticking the box again changes the limit.
+  const hidden={...p,resourcedHours:null};
+  assert.deepEqual(limits(ops.manageProjectRecord(hidden,'New name',null)),[30,40,20,40]);
+  assert.deepEqual(limits(ops.manageProjectRecord(hidden,'Plans',null,true)),[null,null,20,null]);
+});
+test('reusing a closed project opens it again and leaves other statuses alone',()=>{
+  const reused=(status)=>restoreProjectRecord({...baseProject,status},fields({status}),'onwards',W).status;
+  assert.deepEqual(['closed','on-hold','active'].map(reused),['active','on-hold','active']);
+  assert.equal(editProjectRecord(baseProject,fields({status:'closed'}),'keep',W).status,'closed');
+});
+test('fill remaining shows a hidden project for that week only and never fills twice',()=>{
+  const settings={visibleDays:[0,1,2,3,4],leaveWeeks:{}},days=[0,1,2,3,4];
+  const fill=(p)=>T.fillRemainingRecord(p,W,days,[],[p].filter((x)=>isVisible(x,W)),settings);
+  for(const hidden of [{hiddenWeeks:[W,NEXT]},{hiddenOnwardsFrom:PREV}]){
+    const once=fill({...baseProject,entries:{[W]:{0:2}},...hidden});
+    assert.deepEqual(once.entries[W],{0:7.6,1:7.6,2:7.6,3:7.6,4:7.6});
+    assert.deepEqual([W,NEXT].map((w)=>isVisible(once,w)),[true,false]);
+    assert.deepEqual(fill(once).entries,once.entries);
+  }
+});
+test('fill remaining adds to the phase its hours show in, on top of what it has',()=>{
+  const settings={visibleDays:[0,1],leaveWeeks:{}},phase={id:'c',name:'Courses'};
+  const p={...baseProject,tasks:[{id:'general',name:'General'},phase],taskEntries:{c:{[W]:{0:2}}}};
+  const saved=T.fillRemainingRecord(p,W,[0,1],[],[p],settings);
+  assert.deepEqual(saved.taskEntries,{c:{[W]:{0:7.6,1:7.6}}});
+  assert.deepEqual(saved.entries,{});
 });
 test('a plan set from this week onwards leaves an unlimited past unlimited',()=>{
   const p={...baseProject,resourcedHours:null,entries:{[PREV]:{0:7.5,1:7.5}}};

@@ -193,6 +193,10 @@ function ProjectSteps({
   );
   const [openedScope] = useState(applyScope);
   const [scopeChosen, setScopeChosen] = useState(false);
+  // Set once Unlimited is chosen: the weeks picked before it, to go back to if
+  // Set hours is chosen again.
+  const [scopeBefore, setScopeBefore] = useState(null);
+  const unlimitedChosen = scopeBefore != null;
   // Every phase the dialog has seen, in order; unticking one keeps it here
   // so it can be ticked again before saving.
   const [phaseList, setPhaseList] = useState(() => draft.tasks);
@@ -215,12 +219,14 @@ function ProjectSteps({
     }));
 
   const oneTime = draft.projectType === 'one-time';
+  // Choosing Unlimited also takes off a monthly limit its box no longer shows.
+  const edited = unlimitedChosen ? { ...draft, monthlyHours: '' } : draft;
   // An edit that never touches the hours keeps every week's plan as it is, and
   // one that only changes the monthly or the weekly hours keeps the other's.
   const scopeUntouched =
     !!initial && !scopeChosen && applyScope === openedScope;
-  const keepSchedule = scopeUntouched && !scheduleChanged(openedDraft, draft);
-  const keepPlans = scopeUntouched ? untouchedPlans(openedDraft, draft) : null;
+  const keepSchedule = scopeUntouched && !scheduleChanged(openedDraft, edited);
+  const keepPlans = scopeUntouched ? untouchedPlans(openedDraft, edited) : null;
   // The saved project behind the draft: the one being edited or reused.
   const source =
     initial || projects.find((project) => project.id === selectedExistingId);
@@ -310,6 +316,7 @@ function ProjectSteps({
     setSelectedExistingId(project.id);
     setPendingRemoval(null);
     setApplyScope(initial ? 'project' : 'onwards');
+    setScopeBefore(null);
   };
 
   const togglePhase = (ids) => {
@@ -403,7 +410,9 @@ function ProjectSteps({
       draft.unlimited ? null : Number(draft.hours),
       draft.isBillable,
       keepSchedule ? 'keep' : applyScope,
-      oneTime || draft.monthlyHours === '' ? null : Number(draft.monthlyHours),
+      oneTime || draft.unlimited || draft.monthlyHours === ''
+        ? null
+        : Number(draft.monthlyHours),
       oneTime || draft.historicalMonthly === ''
         ? 0
         : Number(draft.historicalMonthly),
@@ -496,6 +505,7 @@ function ProjectSteps({
                   setDraft(blank);
                   setPhaseList(blank.tasks);
                   setSelectedExistingId(null);
+                  setScopeBefore(null);
                   setPendingRemoval(null);
                 }
               }}
@@ -632,8 +642,10 @@ function ProjectSteps({
               if (
                 projectType === 'standard' &&
                 initial?.projectType === 'one-time'
-              )
+              ) {
                 setApplyScope('onwards');
+                if (unlimitedChosen) setScopeBefore('onwards');
+              }
             }}
             options={[
               {
@@ -708,8 +720,13 @@ function ProjectSteps({
             value={draft.unlimited ? 'unlimited' : 'set'}
             onChange={(value) => {
               set({ unlimited: value === 'unlimited' });
-              if (value === 'unlimited')
+              if (value === 'unlimited') {
+                if (!unlimitedChosen) setScopeBefore(applyScope);
                 setApplyScope(initial ? 'project' : 'onwards');
+              } else if (unlimitedChosen) {
+                setApplyScope(scopeBefore);
+                setScopeBefore(null);
+              }
             }}
             options={[
               { value: 'set', label: 'Set hours', sub: 'A weekly allowance' },
@@ -775,6 +792,7 @@ function ProjectSteps({
               value={applyScope}
               onChange={(scope) => {
                 setApplyScope(scope);
+                setScopeBefore(null);
                 setScopeChosen(true);
               }}
               options={scopeOptions}

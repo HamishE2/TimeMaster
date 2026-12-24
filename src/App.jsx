@@ -58,6 +58,7 @@ import {
   toggleLeaveRecord,
   editProjectRecord,
   addPhaseLineRecord,
+  manageProjectRecord,
   pinTaskLineRecord,
   removeTaskLineRecord,
   restoreProjectRecord,
@@ -67,8 +68,10 @@ import { downloadTimesheetCsv } from './lib/csvExport.js';
 import {
   matchingProjects,
   timesheetTotals,
-  developmentEntryUpdates,
+  fillRemainingRecord,
 } from './lib/timesheet.js';
+import { hasPhases } from './lib/tasks.js';
+import { onlyPhaseFor } from './lib/taskLines.js';
 import { importProjects } from './lib/projectImport.js';
 import { categoriseProjects, holdGroups } from './lib/projectGrouping.js';
 import CapacityModal from './components/CapacityModal.jsx';
@@ -737,7 +740,7 @@ export default function App() {
     setReturnToManage(false);
     return true;
   };
-  const manageUpdate = (id, name, hours) => {
+  const manageUpdate = (id, name, hours, unlimitedChosen) => {
     const result = validateManagedProject(data.projects, id, name, hours);
     if (result.error) {
       setNotice({ type: 'error', text: result.error });
@@ -747,7 +750,7 @@ export default function App() {
       ...d,
       projects: d.projects.map((p) =>
         p.id === id
-          ? { ...p, name: result.name, resourcedHours: result.hours }
+          ? manageProjectRecord(p, result.name, result.hours, unlimitedChosen)
           : p,
       ),
     }));
@@ -794,19 +797,16 @@ export default function App() {
       });
       return;
     }
-    const remaining = Math.max(0, totals.remaining);
-    if (!remaining) return;
-    const updates = developmentEntryUpdates(
-      pd,
-      week,
-      days,
-      leave,
-      visible,
-      data.settings,
-      remaining,
-    );
-    Object.entries(updates).forEach(([day, val]) =>
-      setEntry(pd.id, week, Number(day), Math.round(val * 100) / 100),
+    if (totals.remaining <= 0) return;
+    if (hasPhases(pd) && !onlyPhaseFor(pd, week)) {
+      setNotice({
+        type: 'error',
+        text: `${pd.name} has phases. Add one of them to this week before using Fill remaining.`,
+      });
+      return;
+    }
+    updateProjectById(pd.id, (project) =>
+      fillRemainingRecord(project, week, days, leave, visible, data.settings),
     );
     setNotice({
       type: 'success',

@@ -3,6 +3,7 @@ import {
   getMonthKeyForWeek,
   hasLoggedHours,
   isVisible,
+  monthlyPlan,
   shiftWeek,
   uuid,
   weeklyPlan,
@@ -345,6 +346,8 @@ export function restoreProjectRecord(project, fields, scope, week) {
   const start = scope === 'next-onwards' ? shiftWeek(week, 1) : week;
   const next = commonFields(project, fields, week);
   next.archived = false;
+  // Reusing a closed project opens it again.
+  if (next.status === 'closed') next.status = 'active';
   // A one-time project runs again for the length chosen, then hides.
   if (fields.projectType === 'one-time')
     return applyOneTimeSchedule(project, next, fields, week);
@@ -388,6 +391,24 @@ export function validateManagedProject(projects, id, name, hours) {
   );
   if (duplicate) return { error: `“${duplicate.name}” already exists.` };
   return { name: trimmed, hours: numeric };
+}
+
+// Saves a row of Manage projects. A project made unlimited there loses its
+// monthly limit too, except on weeks that have weekly hours of their own.
+// `chosen`: the Unlimited box was ticked, not just another field saved.
+export function manageProjectRecord(project, name, hours, chosen = false) {
+  const next = { ...project, name, resourcedHours: hours };
+  if (hours != null || !(chosen || project.resourcedHours != null)) return next;
+  return {
+    ...next,
+    monthlyResourcedHours: null,
+    monthlyOverrides: Object.fromEntries(
+      Object.entries(project.weeklyOverrides || {})
+        .filter(([, plan]) => plan != null)
+        .map(([week]) => [week, monthlyPlan(project, week)])
+        .filter(([, limit]) => limit != null),
+    ),
+  };
 }
 
 export function validateProjectDraft({
@@ -567,9 +588,13 @@ export function placeTaskRecord(
 }
 
 export function showProjectRecord(project, targetWeek) {
-  // Shown again after its end, a one-time project stays for that week only.
-  const reopened =
-    project.projectType === 'one-time' ? shiftWeek(targetWeek, 1) : null;
+  // Shown again after its end, a one-time project comes back for that week only.
+  if (
+    project.projectType === 'one-time' &&
+    project.hiddenOnwardsFrom &&
+    project.hiddenOnwardsFrom <= targetWeek
+  )
+    return revealWeekRecord(project, targetWeek);
   return {
     ...project,
     archived: false,
@@ -579,9 +604,7 @@ export function showProjectRecord(project, targetWeek) {
     hiddenOnwardsFrom:
       project.hiddenOnwardsFrom && project.hiddenOnwardsFrom > targetWeek
         ? project.hiddenOnwardsFrom
-        : project.hiddenOnwardsFrom
-          ? reopened
-          : null,
+        : null,
     visibleOnwardsFrom:
       project.visibleOnwardsFrom && project.visibleOnwardsFrom > targetWeek
         ? targetWeek
