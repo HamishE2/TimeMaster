@@ -70,9 +70,16 @@ export function openTabChannel(onChange) {
   };
 }
 
-// Runs a file save while no other tab is saving, so two tabs never write the
-// attached file at once and an older write cannot land last.
-export async function oneTabAtATime(task) {
+// Runs one step on the attached file at a time, across every tab: two saves
+// never overlap, so an older one cannot land last, and a read never sees the
+// file from before a save that is still landing.
+let lastStep = Promise.resolve();
+export function oneAtATime(task) {
+  const step = lastStep.then(() => oneTabAtATime(task));
+  lastStep = step.catch(() => {});
+  return step;
+}
+async function oneTabAtATime(task) {
   let started = false;
   try {
     return await navigator.locks.request('timemaster.file', () => {

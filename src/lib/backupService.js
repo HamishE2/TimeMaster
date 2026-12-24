@@ -104,14 +104,11 @@ async function askForAccess(handle, permissionTimeoutMs) {
   }
 }
 
-// Reads an attached file for a click on "Refresh from file", asking for access
-// first when the browser has forgotten it. `canSave` says whether later edits
+// Asks to read an attached file again for a click on "Refresh from file", when
+// the browser has forgotten its permission. Resolves to whether later edits
 // can be saved without asking again.
-export async function refreshHandle(
-  handle,
-  { permissionTimeoutMs = PERMISSION_TIMEOUT_MS } = {},
-) {
-  const canSave = await askForAccess(handle, permissionTimeoutMs);
+export async function allowRefresh(handle) {
+  const canSave = await askForAccess(handle, PERMISSION_TIMEOUT_MS);
   if (
     !canSave &&
     (await withTimeout(
@@ -123,9 +120,11 @@ export async function refreshHandle(
     throw new Error(
       `TimeMaster needs your permission to open ${handle.name}. Choose Refresh from file again and allow it.`,
     );
-  return { ...(await readHandle(handle)), canSave };
+  return canSave;
 }
 
+// Picks a file to open: its handle, still to be read, or its content where the
+// browser gives no handle.
 export async function openBackup() {
   if (supportsFileSystemAccess()) {
     const [handle] = await window.showOpenFilePicker({
@@ -140,7 +139,7 @@ export async function openBackup() {
     // Picking a file only lets the page read it. Ask to save to it now, while
     // the browser still counts this as a click: autosave cannot ask later.
     const canSave = await askForAccess(handle, PERMISSION_TIMEOUT_MS);
-    return { ...(await readHandle(handle)), canSave };
+    return { handle, canSave };
   }
 
   return new Promise((resolve, reject) => {

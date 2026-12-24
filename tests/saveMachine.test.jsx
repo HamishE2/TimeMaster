@@ -581,3 +581,66 @@ test('a file opened without permission to save says so and Save now allows it', 
   await savedStatus();
   expect(handle.state.writes).toBe(1);
 });
+
+// Attached, with one edit already saved, so there is something to undo to.
+const savedOnce = async (handle) => {
+  const { container } = await renderAttached(handle);
+  typeHours(container, 0, 1);
+  await savedStatus();
+  return container;
+};
+const inApp = (container) =>
+  Object.fromEntries(
+    [0, 1, 2, 3, 4]
+      .map((day) => [day, Number(cell(container, day).value)])
+      .filter(([, hours]) => hours),
+  );
+const inFile = (handle) => fileData(handle).projects[0].entries[WEEK] ?? {};
+
+for (const [how, button, confirm] of [
+  ['refreshing from', 'Refresh from file', 'Refresh and discard'],
+  ['reopening', /Choose existing JSON/, 'Replace workspace'],
+])
+  test(`${how} the file during a save shows what the file ends up holding`, async () => {
+    const handle = controlledHandle('TimeMaster.json');
+    const container = await savedOnce(handle);
+    handle.state.hold = true;
+    typeHours(container, 1, 2);
+    await waitFor(() => expect(statusText()).toBe('Saving…'), { timeout: 3000 });
+    pickers.open.push(handle);
+    openFilePanel();
+    fireEvent.click(screen.getByRole('button', { name: button }));
+    fireEvent.click(screen.getByRole('button', { name: confirm }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    releaseHeld(handle);
+    await waitFor(() =>
+      expect(screen.getByText(/^(Refreshed from|Opened) /)).toBeTruthy(),
+    );
+    await savedStatus();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // The save that was already writing landed, so the app shows it too.
+    expect(inFile(handle)).toEqual({ 0: 1, 1: 2 });
+    expect(inApp(container)).toEqual(inFile(handle));
+    expect(statusText()).toMatch(/^Saved /);
+  });
+
+test('an edit waiting to be saved cannot follow a refresh into the file', async () => {
+  const handle = controlledHandle('TimeMaster.json');
+  const container = await savedOnce(handle);
+  // The file is slow to read, longer than the autosave delay.
+  const read = handle.getFile;
+  handle.getFile = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    return read();
+  };
+  typeHours(container, 1, 2);
+  openFilePanel();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh from file' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh and discard' }));
+  await waitFor(() => expect(inApp(container)).toEqual({ 0: 1 }), {
+    timeout: 4000,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  expect(inFile(handle)).toEqual({ 0: 1 });
+  expect(statusText()).toMatch(/^Saved /);
+});
