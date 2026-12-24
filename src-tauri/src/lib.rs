@@ -17,7 +17,13 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                 app_menu.remove_at(last)?;
             }
             let title = format!("Quit {}", app.package_info().name);
-            app_menu.append(&MenuItem::with_id(app, QUIT, title, true, Some("CmdOrCtrl+Q"))?)?;
+            app_menu.append(&MenuItem::with_id(
+                app,
+                QUIT,
+                title,
+                true,
+                Some("CmdOrCtrl+Q"),
+            )?)?;
         }
     }
     Ok(menu)
