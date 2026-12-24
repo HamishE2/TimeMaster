@@ -1,6 +1,7 @@
 import {
   EPSILON,
   getMonthKeyForWeek,
+  monthlyPlan,
   shiftWeek,
   uuid,
   weeklyPlan,
@@ -353,6 +354,24 @@ export function validateManagedProject(projects, id, name, hours) {
   );
   if (duplicate) return { error: `“${duplicate.name}” already exists.` };
   return { name: trimmed, hours: numeric };
+}
+
+// Saves a row of Manage projects. A project made unlimited there loses its
+// monthly limit too, except on weeks that have weekly hours of their own.
+// `chosen`: the Unlimited box was ticked, not just another field saved.
+export function manageProjectRecord(project, name, hours, chosen = false) {
+  const next = { ...project, name, resourcedHours: hours };
+  if (hours != null || !(chosen || project.resourcedHours != null)) return next;
+  return {
+    ...next,
+    monthlyResourcedHours: null,
+    monthlyOverrides: Object.fromEntries(
+      Object.entries(project.weeklyOverrides || {})
+        .filter(([, plan]) => plan != null)
+        .map(([week]) => [week, monthlyPlan(project, week)])
+        .filter(([, limit]) => limit != null),
+    ),
+  };
 }
 
 export function validateProjectDraft({

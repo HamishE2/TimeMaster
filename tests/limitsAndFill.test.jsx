@@ -123,6 +123,35 @@ describe('the Unlimited box in Manage projects', () => {
     expect(box().checked).toBe(true);
   });
 
+  test('takes the monthly limit off when ticked, not when renaming', async () => {
+    const entries = { [WEEK]: { 0: 8, 1: 8, 2: 8 } };
+    await open([
+      project({ monthlyResourcedHours: 20, entries }),
+      project({
+        id: 'q',
+        name: 'Rollout',
+        resourcedHours: null,
+        monthlyResourcedHours: 20,
+        entries,
+      }),
+    ]);
+    openManage();
+    const status = (index) => projectMetrics(latest()[index], WEEK).status;
+    const boxes = screen.getAllByRole('checkbox', { name: 'Unlimited' });
+    fireEvent.click(boxes[0]);
+    expect(status(0)).toBe('unlimited');
+    // An earlier save left this one's limit hidden. Renaming leaves it alone;
+    // choosing Unlimited again takes it off.
+    const name = screen.getAllByLabelText('Project name')[1];
+    fireEvent.change(name, { target: { value: 'Rollout 2' } });
+    fireEvent.blur(name);
+    expect(latest()[1].name).toBe('Rollout 2');
+    expect(latest()[1].monthlyResourcedHours).toBe(20);
+    fireEvent.click(boxes[1]);
+    fireEvent.click(boxes[1]);
+    expect(status(1)).toBe('unlimited');
+  });
+
   test('ticks itself again when no hours are given', async () => {
     await open([project({ resourcedHours: null })]);
     openManage();

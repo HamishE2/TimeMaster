@@ -370,6 +370,17 @@ test('showing a finished one-time project on one week does not make it permanent
   // A standard project still comes back for good.
   assert.equal(isVisible(ops.showProjectRecord({...baseProject,hiddenOnwardsFrom:PREV},W),LATER),true);
 });
+test('making a project unlimited in Manage projects drops the monthly limit, except where a week has its own hours',()=>{
+  const p={...baseProject,resourcedHours:10,monthlyResourcedHours:40,weeklyOverrides:{[NEXT]:4,[LATER]:null},monthlyOverrides:{[PREV]:30,[NEXT]:20}};
+  const limits=(saved)=>[PREV,W,NEXT,LATER].map((w)=>monthlyPlan(saved,w));
+  assert.deepEqual(limits(ops.manageProjectRecord(p,'Plans',null)),[null,null,20,null]);
+  assert.equal(monthlyPlan(ops.manageProjectRecord({...p,monthlyOverrides:{}},'Plans',null),NEXT),40);
+  assert.deepEqual(limits(ops.manageProjectRecord(p,'Plans',12)),[30,40,20,40]);
+  // Already unlimited: only ticking the box again changes the limit.
+  const hidden={...p,resourcedHours:null};
+  assert.deepEqual(limits(ops.manageProjectRecord(hidden,'New name',null)),[30,40,20,40]);
+  assert.deepEqual(limits(ops.manageProjectRecord(hidden,'Plans',null,true)),[null,null,20,null]);
+});
 test('reusing a closed project opens it again and leaves other statuses alone',()=>{
   const reused=(status)=>restoreProjectRecord({...baseProject,status},fields({status}),'onwards',W).status;
   assert.deepEqual(['closed','on-hold','active'].map(reused),['active','on-hold','active']);

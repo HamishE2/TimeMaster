@@ -25,11 +25,13 @@ export default function ManageProjectRow({
     nextName = name,
     nextUnlimited = unlimited,
     nextHours = hours,
+    unlimitedChosen = false,
   ) => {
     const saved = updateProject(
       project.id,
       nextName,
       nextUnlimited ? null : nextHours,
+      unlimitedChosen,
     );
     if (saved === false) {
       setName(project.name);
@@ -44,7 +46,7 @@ export default function ManageProjectRow({
     setUnlimited(checked);
     // Unticked with no hours yet, the box waits for them to be typed. Left
     // blank, the project stays unlimited and the box ticks itself again.
-    if (checked || hours !== '') save(name, checked, hours);
+    if (checked || hours !== '') save(name, checked, hours, checked);
   };
 
   return (

@@ -54,6 +54,7 @@ import {
   toggleLeaveRecord,
   editProjectRecord,
   addPhaseLineRecord,
+  manageProjectRecord,
   pinTaskLineRecord,
   removeTaskLineRecord,
   restoreProjectRecord,
@@ -715,7 +716,7 @@ export default function App() {
     setReturnToManage(false);
     return true;
   };
-  const manageUpdate = (id, name, hours) => {
+  const manageUpdate = (id, name, hours, unlimitedChosen) => {
     const result = validateManagedProject(data.projects, id, name, hours);
     if (result.error) {
       setNotice({ type: 'error', text: result.error });
@@ -725,7 +726,7 @@ export default function App() {
       ...d,
       projects: d.projects.map((p) =>
         p.id === id
-          ? { ...p, name: result.name, resourcedHours: result.hours }
+          ? manageProjectRecord(p, result.name, result.hours, unlimitedChosen)
           : p,
       ),
     }));
