@@ -29,15 +29,22 @@ export const supportsFileSystemAccess = () =>
 // page while it is clicked (older Firefox ignores detached links) and the
 // object URL outlives the click long enough for slower browsers to read it.
 // In the Mac app, where WebKit refuses downloads, it asks where to save.
-export function downloadBlob(blob, name) {
+// Resolves to whether the copy was made: false when the person cancelled the
+// Mac Save dialog or the write failed (which it reports itself). A browser
+// looks after its own downloads, so there it is always true.
+export async function downloadBlob(blob, name) {
   if (isMacApp()) {
-    saveDownload(blob, name).catch((error) =>
-      window.__TAURI__.dialog.message(
-        `${name} could not be saved: ${error?.message || error}`,
-        { title: 'TimeMaster', kind: 'error' },
-      ),
-    );
-    return;
+    try {
+      return await saveDownload(blob, name);
+    } catch (error) {
+      window.__TAURI__.dialog
+        .message(`${name} could not be saved: ${error?.message || error}`, {
+          title: 'TimeMaster',
+          kind: 'error',
+        })
+        .catch(() => {});
+      return false;
+    }
   }
   const anchor = document.createElement('a');
   anchor.href = URL.createObjectURL(blob);
@@ -48,10 +55,11 @@ export function downloadBlob(blob, name) {
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(anchor.href), 30000);
+  return true;
 }
 
 export function downloadBackup(data, name = 'TimeMaster-backup.json') {
-  downloadBlob(
+  return downloadBlob(
     new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
     name,
   );

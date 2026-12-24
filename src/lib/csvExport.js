@@ -57,7 +57,7 @@ export function downloadTimesheetCsv(
   projects,
   name = `timesheet-${dateString(new Date())}.csv`,
 ) {
-  downloadBlob(
+  return downloadBlob(
     new Blob([buildTimesheetCsv(projects)], { type: 'text/csv;charset=utf-8' }),
     name,
   );
