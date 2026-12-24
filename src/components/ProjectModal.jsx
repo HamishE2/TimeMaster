@@ -421,7 +421,7 @@ function ProjectSteps({
       draft.durationDays,
       draft.remainderLimit === '' ? null : Number(draft.remainderLimit),
       { ...financeResult.value, projectworksUrl: projectworks.value ?? null },
-      keepPlans,
+      ...(keepPlans ? [keepPlans] : []),
     );
     if (saved !== false) onClose();
   };
