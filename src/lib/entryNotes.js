@@ -100,6 +100,28 @@ export const clearEntryAnnotationsRecord = (project, taskId, week, day) =>
     null,
   );
 
+// Saves an entry card's note. A note belongs to logged hours, so an entry
+// without any is left as it is. `tag` is a costing pick the card still held
+// when clearing the hours dropped it; a newer pick wins over it.
+export function saveEntryNoteRecord(
+  project,
+  taskId,
+  week,
+  day,
+  text,
+  tag = null,
+) {
+  const id = noteTaskId(taskId),
+    entries =
+      id === GENERAL_NOTE_ID ? project.entries : project.taskEntries?.[id];
+  if ((String(text ?? '').trim() || tag) && entries?.[week]?.[day] == null)
+    return project;
+  const next = setEntryNoteRecord(project, taskId, week, day, text);
+  return tag && !entryActivityTag(next, taskId, week, day)
+    ? setActivityTagRecord(next, taskId, week, day, tag)
+    : next;
+}
+
 export function removeWeekActivityTagsRecord(project, taskId, week) {
   const id = noteTaskId(taskId);
   if (!project.activityTags?.[id]?.[week]) return project;

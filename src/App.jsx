@@ -10,7 +10,6 @@ import {
   frontloadAmount,
   frontloadLimit,
   isVisible,
-  migrateBackup,
   parseHours,
   shiftWeek,
   uuid,
@@ -19,7 +18,12 @@ import {
 } from './lib/utils.js';
 import {
   FILE_PERMISSION_CODE,
+  FileChangedError,
+  FilePermissionError,
+  allowRefresh,
+  askForAccess,
   backupPayload,
+  checkUnchanged,
   chooseNewBackupHandle,
   downloadBackup,
   openBackup,
@@ -29,6 +33,13 @@ import {
   writeHandle,
 } from './lib/backupService.js';
 import { loadSessionFromIdb, saveSessionToIdb } from './lib/idb.js';
+import {
+  isNewerSession,
+  oneAtATime,
+  openTabChannel,
+  restoreSession,
+  sameFile,
+} from './lib/session.js';
 import ProjectModal from './components/ProjectModal.jsx';
 import ImportModal from './components/ImportModal.jsx';
 import ManageProjectsModal from './components/ManageProjectsModal.jsx';
@@ -59,6 +70,7 @@ import {
   developmentEntryUpdates,
 } from './lib/timesheet.js';
 import { importProjects } from './lib/projectImport.js';
+import { categoriseProjects, holdGroups } from './lib/projectGrouping.js';
 import CapacityModal from './components/CapacityModal.jsx';
 import ConfirmAction from './components/ConfirmAction.jsx';
 import CounterRail from './components/CounterRail.jsx';
@@ -90,7 +102,7 @@ import {
   levelOf,
   rateLevelsOf,
 } from './lib/budget.js';
-import { entryNote, setEntryNoteRecord } from './lib/entryNotes.js';
+import { entryNote, saveEntryNoteRecord } from './lib/entryNotes.js';
 
 const empty = {
   schemaVersion: SCHEMA_VERSION,
@@ -103,6 +115,10 @@ const empty = {
   },
 };
 
+const isHoursField = (node) =>
+  !!node?.closest?.(
+    'tbody [data-entry], .entry-popover, .mobile-cards label, .mobile-day-projects label',
+  );
 const icon = (d) => (
   <svg aria-hidden="true" viewBox="0 0 24 24">
     <path d={d} />
@@ -116,6 +132,7 @@ export default function App() {
     [week, setWeek] = useState(weekKeyFor(new Date())),
     [panel, setPanel] = useState(null),
     [edit, setEdit] = useState(null),
+    [reusing, setReusing] = useState(false),
     [focusPhase, setFocusPhase] = useState(null),
     [returnToManage, setReturnToManage] = useState(false),
     [removeTarget, setRemoveTarget] = useState(null),
@@ -151,7 +168,11 @@ export default function App() {
   const [fileName, setFileName] = useState(null),
     [fileStatus, setFileStatus] = useState('local'),
     [lastSavedAt, setLastSavedAt] = useState(null),
-    [savedFileSignature, setSavedFileSignature] = useState('');
+    [savedFileSignature, setSavedFileSignature] = useState(''),
+    // The attached file holds, or may hold, changes made elsewhere that nobody
+    // has agreed to replace. Kept with the browser copy, so no visit or tab
+    // saves over them.
+    [fileChanged, setFileChanged] = useState(false);
   // Ctrl/Cmd Z undoes, Ctrl Shift Z or Ctrl Y redoes. Text fields keep their
   // own native undo so typing corrections are not hijacked.
   useEffect(() => {
@@ -201,52 +222,73 @@ export default function App() {
     // copy so the next visit still asks for that file again.
     lostFileName = useRef(null),
     lastSaved = useRef(null),
+    // The browser copy's revision here, and the ones this tab has shown or
+    // written (see lib/session.js).
+    revision = useRef(null),
+    known = useRef([]),
+    // What this tab last stored in the browser copy, to skip needless writes.
+    stored = useRef({}),
+    // Opening a file replaces the browser copy, whatever another tab saved.
+    replaceStored = useRef(false),
+    // The workspace as another tab left it: that tab saves it to the file.
+    fromOtherTab = useRef(null),
+    syncTurn = useRef(0),
+    // Bumped whenever a stored copy is shown, so a save still waiting its turn
+    // cannot write what was here before it.
+    copiesShown = useRef(0),
+    shown = useRef({ file: null, week, form: false }),
     latestSignature = useRef(workspaceSignature(empty));
+  const saveLatest = useRef(null);
   const [saveRetry, setSaveRetry] = useState(0);
+  const [held, setHeld] = useState(null);
 
+  // Shows a stored session, at the start or when another tab saved a newer one.
+  const applySession = useCallback(
+    (session, handle = session?.fileHandle || null) => {
+      const next = restoreSession(session, empty),
+        lost = next.lost && !handle;
+      if (session?.revision) {
+        revision.current = session.revision;
+        known.current = [...known.current, session.revision].slice(-50);
+      }
+      copiesShown.current += 1;
+      if (next.signature !== latestSignature.current) resetData(next.data);
+      latestSignature.current = next.signature;
+      const changed = Boolean(handle && session?.fileChanged);
+      saveBlocked.current = changed;
+      setFileChanged(changed);
+      setSavedFileSignature(next.saved);
+      setFile(handle);
+      lostFileName.current = lost ? next.attachedName : null;
+      setFileName(handle || lost ? next.attachedName : null);
+      setLastSavedAt(next.savedAt);
+      setFileStatus(
+        handle
+          ? changed
+            ? 'error'
+            : next.saved === next.signature
+              ? 'saved'
+              : 'dirty'
+          : lost
+            ? 'error'
+            : 'local',
+      );
+      stored.current = {
+        signature: next.signature,
+        saved: next.saved,
+        name: handle?.name ?? lostFileName.current,
+        generation: fileGeneration.current,
+        fileChanged: changed,
+        week: null,
+      };
+      return { ...next, lost };
+    },
+    [resetData],
+  );
   useEffect(() => {
     loadSessionFromIdb()
       .then((session) => {
-        const restored = session?.data ? migrateBackup(session.data) : empty,
-          signature = workspaceSignature(restored),
-          handle = session?.fileHandle || null,
-          // The file this workspace was saving to. Older records only kept
-          // it inside fileRevision.
-          attachedName =
-            session?.attachedName ||
-            (handle ? handle.name : session?.fileRevision?.name) ||
-            null,
-          // The browser could not keep its link to the file (it cannot
-          // store the handle again once it loses track of the file), so the
-          // file has to be picked again before saves reach it.
-          lost = !handle && !!attachedName && supportsFileSystemAccess(),
-          // Migration can fill defaults the stored copy lacks (archived:
-          // false, sorted days), so a copy that matched the file still counts
-          // as saved, and the file's own content stays recognised as ours.
-          matchedFile =
-            !!session?.savedSignature &&
-            session.savedSignature === workspaceSignature(session.data),
-          saved = matchedFile
-            ? signature
-            : session?.savedSignature || (handle ? signature : '');
-        resetData(restored);
-        latestSignature.current = signature;
-        setSavedFileSignature(saved);
-        setFile(handle);
-        lostFileName.current = lost ? attachedName : null;
-        setFileName(handle || lost ? attachedName : null);
-        const savedAt =
-          session?.lastSavedAt || session?.fileRevision?.lastModified;
-        setLastSavedAt(savedAt ? new Date(savedAt) : null);
-        setFileStatus(
-          handle
-            ? saved === signature
-              ? 'saved'
-              : 'dirty'
-            : lost
-              ? 'error'
-              : 'local',
-        );
+        const { lost, attachedName } = applySession(session);
         if (lost)
           setNotice({
             type: 'error',
@@ -266,7 +308,67 @@ export default function App() {
         });
         setReady(true);
       });
-  }, [resetData]);
+  }, [applySession]);
+  // Shows the newer copy another tab saved, keeping this tab's own week.
+  const showNewerSession = useCallback(async () => {
+    const turn = (syncTurn.current += 1);
+    if (sessionUnreadable.current) return;
+    const session = await loadSessionFromIdb().catch(() => null);
+    if (!session?.data || !isNewerSession(session, known.current)) return;
+    const current = shown.current.file,
+      // Keep a working link to the same file, also when the other tab could
+      // not store its own.
+      same = session.fileHandle
+        ? await sameFile(current, session.fileHandle)
+        : Boolean(current) && current.name === session.attachedName;
+    // A later call has read a copy at least as new.
+    if (turn !== syncTurn.current) return;
+    if (!same) fileGeneration.current += 1;
+    const before = latestSignature.current;
+    applySession(session, same ? current : session.fileHandle || null);
+    stored.current.week = shown.current.week;
+    if (before === latestSignature.current) return;
+    fromOtherTab.current = latestSignature.current;
+    setHeld(null);
+    // These forms were filled from the older copy; saving one would put its
+    // old phases or settings back over the newer ones.
+    if (shown.current.form) {
+      setPanel(null);
+      setEdit(null);
+      setFocusPhase(null);
+      setReturnToManage(false);
+      setNotice({
+        type: 'error',
+        text: 'This workspace was changed in another tab, so its newer copy is shown here now. The form that was open here was closed without saving.',
+      });
+    }
+  }, [applySession]);
+  const tabs = useRef(null);
+  useEffect(() => {
+    if (!ready) return;
+    const channel = openTabChannel(showNewerSession),
+      // A tab the browser froze in the background catches up when shown.
+      onShow = () => {
+        if (document.visibilityState === 'visible') showNewerSession();
+      };
+    tabs.current = channel;
+    document.addEventListener('visibilitychange', onShow);
+    return () => {
+      document.removeEventListener('visibilitychange', onShow);
+      channel.close();
+      tabs.current = null;
+    };
+  }, [ready, showNewerSession]);
+  useEffect(() => {
+    shown.current = {
+      file,
+      week,
+      // A new project typed from blank holds nothing older, so it can stay open.
+      form:
+        panel === 'settings' ||
+        (panel === 'project' && (Boolean(edit) || reusing)),
+    };
+  }, [file, week, panel, edit, reusing]);
   const currentSignature = useMemo(() => workspaceSignature(data), [data]);
   useEffect(() => {
     latestSignature.current = currentSignature;
@@ -284,11 +386,45 @@ export default function App() {
     () => data.projects.filter((p) => isVisible(p, week)),
     [data.projects, week],
   );
-  const matching = useMemo(
+  // The row layout to keep while hours are being typed (see holdGroups). It
+  // only applies to the week, filter and grouping it was taken from. A row
+  // shown only for its hours stays while they are cleared and typed again.
+  const layoutKey = [week, query, filter, category].join('|');
+  const heldGroups = useMemo(
     () =>
-      matchingProjects(visible, query, filter, week, data.settings.leaveWeeks),
-    [visible, query, filter, week, data.settings.leaveWeeks],
+      held?.layoutKey === layoutKey
+        ? holdGroups(held.groups, data.projects)
+        : null,
+    [held, layoutKey, data.projects],
   );
+  const matching = useMemo(() => {
+    if (!heldGroups)
+      return matchingProjects(
+        visible,
+        query,
+        filter,
+        week,
+        data.settings.leaveWeeks,
+      );
+    const kept = new Set(heldGroups.flatMap((group) => group.projects));
+    return data.projects.filter((project) => kept.has(project));
+  }, [
+    heldGroups,
+    data.projects,
+    visible,
+    query,
+    filter,
+    week,
+    data.settings.leaveWeeks,
+  ]);
+  const holdRows = () =>
+    setHeld({
+      layoutKey,
+      groups:
+        heldGroups ||
+        categoriseProjects(matching, category, week, data.settings.leaveWeeks),
+    });
+
   const totals = useMemo(
     () => timesheetTotals(visible, week, data.settings, leave),
     [visible, week, data.settings, leave],
@@ -324,13 +460,18 @@ export default function App() {
     )
       setNoteTarget({ projectId, taskId: null, week: wk, day: idx });
   };
-  const saveEntryNote = ({ projectId, taskId, week: wk, day }, text) =>
-    setData((d) => ({
-      ...d,
-      projects: d.projects.map((p) =>
-        p.id === projectId ? setEntryNoteRecord(p, taskId, wk, day, text) : p,
-      ),
-    }));
+  const saveEntryNote = ({ projectId, taskId, week: wk, day }, text, tag) =>
+    setData((d) => {
+      const project = d.projects.find((p) => p.id === projectId),
+        next =
+          project && saveEntryNoteRecord(project, taskId, wk, day, text, tag);
+      return next === project
+        ? d
+        : {
+            ...d,
+            projects: d.projects.map((p) => (p === project ? next : p)),
+          };
+    });
   // An explicit "which activity is this?" choice; null returns to matching.
   const tagEntryActivity = ({ projectId, taskId, week: wk, day }, activityId) =>
     setData((d) => ({
@@ -521,6 +662,7 @@ export default function App() {
     durationDays = 0,
     remainderLimit = null,
     finance = null,
+    keepPlans = null,
   ) => {
     const fields = {
       name,
@@ -537,6 +679,7 @@ export default function App() {
       durationWeeks,
       durationDays,
       remainderLimit,
+      keepPlans,
     };
     const normal = name.trim().toLowerCase(),
       duplicate = data.projects.find(
@@ -795,32 +938,109 @@ export default function App() {
   };
   const attachLoadedFile = useCallback(
     (result) => {
+      // Opened for reading only: saving waits for Save now, which can ask.
+      const paused = Boolean(result.handle) && !result.canSave;
       const signature = workspaceSignature(result.data);
+      // Nothing still waiting to be saved belongs to this workspace.
+      clearTimeout(autoSaveTimer.current);
       fileGeneration.current += 1;
       lostFileName.current = null;
       setSavedFileSignature(signature);
       latestSignature.current = signature;
-      saveBlocked.current = false;
+      saveBlocked.current = paused;
+      setFileChanged(false);
       sessionUnreadable.current = false;
+      replaceStored.current = true;
       resetData(result.data);
       setFile(result.handle);
       setFileName(result.name);
       setLastSavedAt(
         result.lastModified ? new Date(result.lastModified) : new Date(),
       );
-      setFileStatus(result.handle ? 'saved' : 'local');
+      setFileStatus(paused ? 'permission' : result.handle ? 'saved' : 'local');
+      return paused ? ` ${new FilePermissionError(result.name).message}` : '';
     },
     [resetData],
   );
+  // A save given up on landed after all, over whatever the file held by then.
+  // Saying so makes anything newer here count as unsaved, so it saves again.
+  const landedLate = useCallback(async (handle, signature, landedAt) => {
+    if (!(await sameFile(shown.current.file, handle))) return;
+    setSavedFileSignature(signature);
+    setLastSavedAt(landedAt);
+  }, []);
+  // Stops every tab saving to the file until a person decides. Runs while this
+  // tab holds the file's turn: the next tab finds the stop in the browser copy.
+  const holdSaves = useCallback(async () => {
+    saveBlocked.current = true;
+    setFileChanged(true);
+    for (let stale = true; stale; ) {
+      const session = await loadSessionFromIdb().catch(() => null);
+      if (!session || session.fileChanged) return;
+      const next = uuid();
+      // Another tab's newer work stays unknown here until it is shown.
+      if (!isNewerSession(session, known.current))
+        known.current = [...known.current, next].slice(-50);
+      const result = await saveSessionToIdb(
+        { ...session, fileChanged: true, revision: next },
+        { known: [session.revision] },
+      ).catch(() => null);
+      stale = Boolean(result?.stale);
+    }
+  }, []);
+  // Reads or replaces a file. When it is the attached one, that waits for a
+  // save still writing to it, which would otherwise land afterwards.
+  const betweenSaves = async (handle, task) => {
+    const attached = await sameFile(file, handle);
+    return attached ? oneAtATime(() => task(true)) : task(false);
+  };
+  // Asks for access and reads the file in one turn, and stores what it read
+  // before the turn ends. Access counts for every tab at once, so a tab with
+  // an older copy could otherwise save it over the file in between.
+  const loadHandle = (handle, allow) =>
+    betweenSaves(handle, async (attached) => {
+      let access, result;
+      try {
+        access = await allow(handle);
+        result = { ...(await readHandle(handle)), canSave: access.canSave };
+      } catch (error) {
+        if (attached && (access ?? error)?.regained) await holdSaves();
+        throw error;
+      }
+      if (attached) {
+        const next = uuid();
+        known.current = [...known.current, next].slice(-50);
+        // Showing it below stores it again, and reports a failure.
+        await saveSessionToIdb({
+          fileHandle: handle,
+          attachedName: result.name,
+          weekKey: shown.current.week,
+          data: backupPayload(result.data.projects, result.data.settings),
+          savedSignature: workspaceSignature(result.data),
+          lastSavedAt: result.lastModified ?? null,
+          revision: next,
+          fileChanged: false,
+        }).catch(() => {});
+      }
+      return { name: result.name, paused: attachLoadedFile(result) };
+    });
   const doOpenFile = async () => {
     try {
-      const result = await openBackup();
-      attachLoadedFile(result);
+      const picked = await openBackup();
+      if (picked.handle) {
+        // Picking a file only lets the page read it. Ask to save to it now,
+        // while the browser still counts this as a click: autosave cannot ask.
+        const { name, paused } = await loadHandle(picked.handle, askForAccess);
+        setNotice({
+          type: 'success',
+          text: `Opened ${name}.${paused || ' Edits will save back to this file.'}`,
+        });
+        return;
+      }
+      attachLoadedFile(picked);
       setNotice({
         type: 'success',
-        text: result.handle
-          ? `Opened ${result.name}. Edits will save back to this file.`
-          : `Imported ${result.name}. Direct saving requires Chrome or Edge.`,
+        text: `Imported ${picked.name}. Direct saving requires Chrome or Edge.`,
       });
     } catch (error) {
       if (error?.name !== 'AbortError')
@@ -859,11 +1079,16 @@ export default function App() {
       const handle = await chooseNewBackupHandle(fileName || undefined),
         payload = backupPayload(data.projects, data.settings),
         signature = workspaceSignature(payload),
-        savedAt = await writeHandle(handle, payload);
+        savedAt = await betweenSaves(handle, () =>
+          writeHandle(handle, payload, {
+            onLate: (landedAt) => landedLate(handle, signature, landedAt),
+          }),
+        );
       fileGeneration.current += 1;
       lostFileName.current = null;
       setSavedFileSignature(signature);
       saveBlocked.current = false;
+      setFileChanged(false);
       setFile(handle);
       setFileName(handle.name);
       setLastSavedAt(savedAt);
@@ -881,7 +1106,8 @@ export default function App() {
     }
   };
   const saveAttachedFile = useCallback(
-    async ({ notify = false } = {}) => {
+    // `replacing` is the changed file content the person agreed to replace.
+    async ({ notify = false, replacing = null } = {}) => {
       if (!file) {
         if (notify) setPanel('file');
         return false;
@@ -894,17 +1120,53 @@ export default function App() {
       saveQueued.current = false;
       setFileStatus('saving');
       const generation = fileGeneration.current,
+        copy = copiesShown.current,
         payload = backupPayload(data.projects, data.settings),
         signature = workspaceSignature(payload);
       try {
-        const savedAt = await writeHandle(file, payload, {
-          // Only a click may raise the browser's permission prompt.
-          interactive: notify,
+        const savedAt = await oneAtATime(async () => {
+          // The file was refreshed or replaced while this save waited.
+          if (generation !== fileGeneration.current) return null;
+          // Another tab may have saved newer work than this one holds.
+          const session = await loadSessionFromIdb().catch(() => null);
+          if (
+            isNewerSession(session, known.current) ||
+            copy !== copiesShown.current
+          )
+            return null;
+          return writeHandle(file, payload, {
+            // Only a click may raise the browser's permission prompt.
+            interactive: notify,
+            onLate: (landedAt) => landedLate(file, signature, landedAt),
+            // While saving was paused, the file may have been changed on
+            // another computer. Never replace that without asking.
+            beforeWrite: async (asked) => {
+              if (!asked && !saveBlocked.current) return;
+              try {
+                await checkUnchanged(
+                  file,
+                  [savedFileSignature, signature, replacing].filter(Boolean),
+                );
+              } catch (error) {
+                await holdSaves();
+                throw error;
+              }
+            },
+            onUnanswered: holdSaves,
+          });
         });
         // Another file was attached while this one was writing.
         if (generation !== fileGeneration.current) return false;
+        if (!savedAt) {
+          // Already shown while this waited: its own status stands.
+          if (copy !== copiesShown.current) return false;
+          setFileStatus('dirty');
+          await showNewerSession();
+          return false;
+        }
         setSavedFileSignature(signature);
         saveBlocked.current = false;
+        setFileChanged(false);
         setLastSavedAt(savedAt);
         setFileStatus(
           latestSignature.current === signature ? 'saved' : 'dirty',
@@ -918,6 +1180,19 @@ export default function App() {
           saveBlocked.current = true;
           setFileStatus('permission');
           setNotice({ type: 'error', text: error.message });
+        } else if (error instanceof FileChangedError) {
+          setFileStatus('error');
+          await showNewerSession();
+          // The tab whose Save now found it asks; any other just waits.
+          if (!notify) return false;
+          setConfirm({
+            title: 'Replace newer changes in the file?',
+            text: `${error.message} Saving now replaces those changes with the workspace shown here. To use the file’s changes instead, choose Cancel, then Refresh from file.`,
+            confirmLabel: 'Replace the file',
+            danger: true,
+            action: () =>
+              saveLatest.current({ notify: true, replacing: error.signature }),
+          });
         } else {
           setFileStatus('error');
           setNotice({
@@ -938,14 +1213,19 @@ export default function App() {
         }
       }
     },
-    [data, file],
+    [data, file, holdSaves, landedLate, savedFileSignature, showNewerSession],
   );
+  useEffect(() => {
+    saveLatest.current = saveAttachedFile;
+  }, [saveAttachedFile]);
   const doRefreshFile = async () => {
     if (!file) return;
     try {
-      const result = await readHandle(file);
-      attachLoadedFile(result);
-      setNotice({ type: 'success', text: `Refreshed from ${result.name}.` });
+      const { name, paused } = await loadHandle(file, allowRefresh);
+      setNotice({
+        type: 'success',
+        text: `Refreshed from ${name}.${paused}`,
+      });
     } catch (error) {
       setNotice({
         type: 'error',
@@ -978,27 +1258,77 @@ export default function App() {
     // An unreadable browser copy is never overwritten by autosave, even
     // after edits: a transient IndexedDB failure must not replace real work.
     // Opening or importing a file lifts the guard.
-    if (!sessionUnreadable.current)
+    const next = {
+        signature,
+        saved: savedFileSignature,
+        name: file ? file.name : lostFileName.current,
+        generation: fileGeneration.current,
+        fileChanged,
+        week,
+      },
+      previous = stored.current,
+      changed =
+        !revision.current ||
+        ['signature', 'saved', 'name', 'generation', 'fileChanged'].some(
+          (part) => next[part] !== previous[part],
+        );
+    if (
+      !sessionUnreadable.current &&
+      (changed || next.week !== previous.week)
+    ) {
+      const edited = signature !== previous.signature,
+        replace = replaceStored.current;
+      stored.current = next;
+      // A different week on screen is not a new version of the workspace.
+      if (changed) {
+        revision.current = uuid();
+        known.current = [...known.current, revision.current].slice(-50);
+      }
       // If the browser cannot store the file handle, the workspace is still
       // stored and this tab keeps saving through the handle it has; the next
       // visit asks for the file again.
-      saveSessionToIdb({
-        fileHandle: file,
-        attachedName: file ? file.name : lostFileName.current,
-        weekKey: week,
-        data: payload,
-        savedSignature: savedFileSignature,
-        lastSavedAt: lastSaved.current?.getTime() ?? null,
-      }).catch(() =>
-        setNotice({
-          type: 'error',
-          text: 'The browser copy could not be saved. Export a backup copy from File.',
-        }),
-      );
+      saveSessionToIdb(
+        {
+          fileHandle: file,
+          attachedName: next.name,
+          weekKey: week,
+          data: payload,
+          savedSignature: savedFileSignature,
+          lastSavedAt: lastSaved.current?.getTime() ?? null,
+          revision: revision.current,
+          fileChanged,
+        },
+        { known: replace ? null : known.current },
+      )
+        .then((result) => {
+          if (result?.stale) {
+            showNewerSession();
+            if (edited)
+              setNotice({
+                type: 'error',
+                text: 'This workspace was changed in another tab, so its newer copy is shown here now. Your last change in this tab was not saved. Please make it again.',
+              });
+            return;
+          }
+          if (replace) replaceStored.current = false;
+          if (changed) tabs.current?.announce();
+        })
+        .catch(() =>
+          setNotice({
+            type: 'error',
+            text: 'The browser copy could not be saved. Export a backup copy from File.',
+          }),
+        );
+    }
     clearTimeout(autoSaveTimer.current);
     if (file && signature !== savedFileSignature && !saveBlocked.current) {
       setFileStatus((current) => (current === 'saving' ? current : 'dirty'));
-      autoSaveTimer.current = setTimeout(() => saveAttachedFile(), 800);
+      autoSaveTimer.current = setTimeout(
+        () => saveAttachedFile(),
+        // The tab that made the change saves it; this one only steps in if
+        // that tab was closed first.
+        signature === fromOtherTab.current ? 5000 : 800,
+      );
     } else if (
       file &&
       signature === savedFileSignature &&
@@ -1007,7 +1337,9 @@ export default function App() {
       // Edits undone back to the saved state leave nothing to save, so an
       // "Unsaved changes" or failed-save status must not linger.
       setFileStatus((current) =>
-        current === 'dirty' || current === 'error' ? 'saved' : current,
+        current === 'dirty' || (current === 'error' && !fileChanged)
+          ? 'saved'
+          : current,
       );
     }
     return () => {
@@ -1016,10 +1348,12 @@ export default function App() {
   }, [
     data,
     file,
+    fileChanged,
     ready,
     saveAttachedFile,
     savedFileSignature,
     saveRetry,
+    showNewerSession,
     week,
   ]);
   // Write pending edits straight away when the tab is hidden (switching
@@ -1288,7 +1622,16 @@ export default function App() {
                 onCapacity={() => setCapacityDetails(true)}
               />
             </div>
-            <div className="sheet">
+            <div
+              className="sheet"
+              onFocus={(event) => {
+                if (isHoursField(event.target) && !heldGroups) holdRows();
+              }}
+              onBlur={(event) => {
+                // Rows move once focus is in no hours box or its note card.
+                if (!isHoursField(event.relatedTarget)) setHeld(null);
+              }}
+            >
               <div className="mobile-switch">
                 <button
                   className={mobileView === 'projects' ? 'selected' : ''}
@@ -1388,7 +1731,7 @@ export default function App() {
                   Add line
                 </button>
               </div>
-              {visible.length === 0 ? (
+              {visible.length === 0 && !matching.length ? (
                 <Empty
                   projects={data.projects}
                   onNew={() => setPanel('project')}
@@ -1402,6 +1745,7 @@ export default function App() {
                     projects={matching}
                     allProjects={visible}
                     category={category}
+                    heldGroups={heldGroups}
                     week={week}
                     days={days}
                     leave={leave}
@@ -1409,8 +1753,12 @@ export default function App() {
                     totals={totals}
                     onEntry={setEntry}
                     onTaskEntry={setTaskEntry}
-                    onSaveNote={(projectId, taskId, wk, day, text) =>
-                      saveEntryNote({ projectId, taskId, week: wk, day }, text)
+                    onSaveNote={(projectId, taskId, wk, day, text, tag) =>
+                      saveEntryNote(
+                        { projectId, taskId, week: wk, day },
+                        text,
+                        tag,
+                      )
                     }
                     onUndo={undo}
                     onCheckpoint={checkpoint}
@@ -1473,6 +1821,7 @@ export default function App() {
                     <MobileCards
                       projects={matching}
                       category={category}
+                      heldGroups={heldGroups}
                       week={week}
                       days={days}
                       leave={leave}
@@ -1577,6 +1926,7 @@ export default function App() {
           setReturnToManage(false);
         }}
         onSave={saveProject}
+        onReuse={setReusing}
         initial={edit}
         projects={data.projects}
         visibleProjects={visible}

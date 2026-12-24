@@ -1,4 +1,5 @@
-import { uuid, weeklyPlan } from './utils.js';
+import { isVisible, uuid, weeklyPlan } from './utils.js';
+import { revealWeekRecord } from './projectOperations.js';
 
 /** Normalise: resourcing CSV uses `resourcedHours`, timesheet uses `totalHours`. */
 function getResourcedHours(parsed) {
@@ -73,7 +74,7 @@ export function importProjects(workspace, result, items, week) {
       });
       index = projects.length - 1;
     }
-    const p = { ...projects[index] };
+    let p = { ...projects[index] };
     if (result.format === 'timesheet') {
       p.entries = {
         ...(p.entries || {}),
@@ -82,8 +83,15 @@ export function importProjects(workspace, result, items, week) {
           ...(item.dailyHours || {}),
         },
       };
+      // Imported hours always show on their week, even when the project was
+      // hidden there or a one-time project had ended.
+      if (
+        Object.values(item.dailyHours || {}).some((hours) => hours > 0) &&
+        !isVisible(p, result.weekKey)
+      )
+        p = revealWeekRecord(p, result.weekKey);
     } else if (result.format === 'resourcing') {
-      p.resourcedHours = Number(item.resourcedHours || 0);
+      // The sheet covers one week, so only that week's plan changes.
       p.weeklyOverrides = {
         ...(p.weeklyOverrides || {}),
         [result.weekKey]: Number(item.resourcedHours || 0),

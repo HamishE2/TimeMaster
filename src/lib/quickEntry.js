@@ -230,11 +230,11 @@ export function resolveQuickEntry(parsed, context) {
       ? context.todayIndex
       : days.find((day) => !leave.includes(day));
   let targetDays;
-  if (parsed.days === 'today') targetDays = [context.todayIndex ?? fallbackDay];
-  else if (parsed.days === 'yesterday' || parsed.days === 'tomorrow') {
+  const offset = { yesterday: -1, today: 0, tomorrow: 1 }[parsed.days];
+  if (offset != null) {
     if (context.todayIndex == null)
       return { error: `“${parsed.days}” only works on the current week.` };
-    targetDays = [context.todayIndex + (parsed.days === 'tomorrow' ? 1 : -1)];
+    targetDays = [context.todayIndex + offset];
   } else targetDays = parsed.days || [fallbackDay];
   targetDays = targetDays.filter((day) => day != null);
   if (!targetDays.length) return { error: 'No open day to log against.' };
