@@ -474,3 +474,14 @@ test('an entry card’s note is saved only on logged hours, with a costing pick 
   assert.equal(N.entryActivityTag(N.saveEntryNoteRecord(N.setActivityTagRecord(logged,null,W,0,'ug'),null,W,0,'Kick-off','qrg'),null,W,0),'ug');
 });
 }
+{
+const {holdGroups}=await import('../src/lib/projectGrouping.js');
+const W='2026-07-13';
+test('held groups keep each row’s place with its latest hours and drop deleted projects',()=>{
+  const at=(id,hours)=>({...baseProject,id,entries:{[W]:{0:hours}}});
+  const groups=categoriseProjects([at('a',1),at('b',9)],'usage',W,{});
+  const now=[at('a',9)];
+  const held=holdGroups(groups,now);
+  assert.deepEqual(held.map((g)=>[g.key,g.projects]),[['under',now]]);
+});
+}

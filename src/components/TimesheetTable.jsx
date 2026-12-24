@@ -45,6 +45,8 @@ export default function TimesheetTable({
   allProjects,
   capacityByDay,
   category,
+  // Set while hours are being typed, so rows stay put.
+  heldGroups = null,
   week,
   days,
   leave,
@@ -91,7 +93,8 @@ export default function TimesheetTable({
       leave,
     ),
     over = totals.remaining < -EPSILON,
-    groups = categoriseProjects(projects, category, week, leaveWeeks),
+    groups =
+      heldGroups || categoriseProjects(projects, category, week, leaveWeeks),
     columnCount = days.length + 5;
   const today = new Date().toDateString();
   const sizing = useColumnWidths();

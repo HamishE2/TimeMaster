@@ -15,6 +15,8 @@ import { taskLinesFor } from '../lib/taskLines.js';
 export default function MobileCards({
   projects,
   category,
+  // Set while hours are being typed, so rows stay put.
+  heldGroups = null,
   week,
   days,
   leave,
@@ -26,7 +28,8 @@ export default function MobileCards({
   onEdit,
   onFrontload,
 }) {
-  const groups = categoriseProjects(projects, category, week, leaveWeeks);
+  const groups =
+    heldGroups || categoriseProjects(projects, category, week, leaveWeeks);
   return (
     <div className="mobile-cards">
       {groups.map((group) => (

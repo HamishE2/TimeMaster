@@ -16,6 +16,18 @@ const usageLabel = (value) =>
     unlimited: 'Unlimited',
   })[value] || 'Allowance left';
 
+// The groups as they were laid out, filled with the projects as they are now.
+// While hours are being typed this keeps every row where it is: saving a day
+// can change a row's usage group or take it out of the filter, and moving the
+// row then would drop the box being typed in.
+export const holdGroups = (groups, projects) => {
+  const byId = new Map(projects.map((project) => [project.id, project]));
+  return groups.flatMap((group) => {
+    const held = group.projects.flatMap(({ id }) => byId.get(id) || []);
+    return held.length ? [{ ...group, projects: held }] : [];
+  });
+};
+
 export const categoriseProjects = (projects, category, week, leaveWeeks) => {
   if (category === 'none')
     return [{ key: 'all', label: 'All projects', projects }];

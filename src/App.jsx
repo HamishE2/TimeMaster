@@ -59,6 +59,7 @@ import {
   developmentEntryUpdates,
 } from './lib/timesheet.js';
 import { importProjects } from './lib/projectImport.js';
+import { categoriseProjects, holdGroups } from './lib/projectGrouping.js';
 import CapacityModal from './components/CapacityModal.jsx';
 import ConfirmAction from './components/ConfirmAction.jsx';
 import CounterRail from './components/CounterRail.jsx';
@@ -103,6 +104,10 @@ const empty = {
   },
 };
 
+const isHoursField = (node) =>
+  !!node?.closest?.(
+    'tbody [data-entry], .entry-popover, .mobile-cards label, .mobile-day-projects label',
+  );
 const icon = (d) => (
   <svg aria-hidden="true" viewBox="0 0 24 24">
     <path d={d} />
@@ -284,11 +289,46 @@ export default function App() {
     () => data.projects.filter((p) => isVisible(p, week)),
     [data.projects, week],
   );
-  const matching = useMemo(
+  // The row layout to keep while hours are being typed (see holdGroups). It
+  // only applies to the week, filter and grouping it was taken from. A row
+  // shown only for its hours stays while they are cleared and typed again.
+  const [held, setHeld] = useState(null);
+  const layoutKey = [week, query, filter, category].join('|');
+  const heldGroups = useMemo(
     () =>
-      matchingProjects(visible, query, filter, week, data.settings.leaveWeeks),
-    [visible, query, filter, week, data.settings.leaveWeeks],
+      held?.layoutKey === layoutKey
+        ? holdGroups(held.groups, data.projects)
+        : null,
+    [held, layoutKey, data.projects],
   );
+  const matching = useMemo(() => {
+    if (!heldGroups)
+      return matchingProjects(
+        visible,
+        query,
+        filter,
+        week,
+        data.settings.leaveWeeks,
+      );
+    const kept = new Set(heldGroups.flatMap((group) => group.projects));
+    return data.projects.filter((project) => kept.has(project));
+  }, [
+    heldGroups,
+    data.projects,
+    visible,
+    query,
+    filter,
+    week,
+    data.settings.leaveWeeks,
+  ]);
+  const holdRows = () =>
+    setHeld({
+      layoutKey,
+      groups:
+        heldGroups ||
+        categoriseProjects(matching, category, week, data.settings.leaveWeeks),
+    });
+
   const totals = useMemo(
     () => timesheetTotals(visible, week, data.settings, leave),
     [visible, week, data.settings, leave],
@@ -1293,7 +1333,16 @@ export default function App() {
                 onCapacity={() => setCapacityDetails(true)}
               />
             </div>
-            <div className="sheet">
+            <div
+              className="sheet"
+              onFocus={(event) => {
+                if (isHoursField(event.target) && !heldGroups) holdRows();
+              }}
+              onBlur={(event) => {
+                // Rows move once focus is in no hours box or its note card.
+                if (!isHoursField(event.relatedTarget)) setHeld(null);
+              }}
+            >
               <div className="mobile-switch">
                 <button
                   className={mobileView === 'projects' ? 'selected' : ''}
@@ -1393,7 +1442,7 @@ export default function App() {
                   Add line
                 </button>
               </div>
-              {visible.length === 0 ? (
+              {visible.length === 0 && !matching.length ? (
                 <Empty
                   projects={data.projects}
                   onNew={() => setPanel('project')}
@@ -1407,6 +1456,7 @@ export default function App() {
                     projects={matching}
                     allProjects={visible}
                     category={category}
+                    heldGroups={heldGroups}
                     week={week}
                     days={days}
                     leave={leave}
@@ -1482,6 +1532,7 @@ export default function App() {
                     <MobileCards
                       projects={matching}
                       category={category}
+                      heldGroups={heldGroups}
                       week={week}
                       days={days}
                       leave={leave}
