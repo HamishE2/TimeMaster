@@ -65,7 +65,7 @@ export async function writeSessionRecord(put, record) {
 }
 
 // record: { fileHandle, attachedName, weekKey, data, savedSignature,
-// lastSavedAt, revision }. attachedName survives a handle that cannot be stored, so the
+// lastSavedAt, revision, fileChanged }. attachedName survives a handle that cannot be stored, so the
 // next visit knows which file to ask for again.
 // `known` lists the revisions this tab has shown or written. A stored copy
 // with any other revision is newer work from another tab: it is left alone and

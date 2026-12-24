@@ -449,9 +449,12 @@ test('closing the tab with unsaved changes asks first', async () => {
   expect(event.defaultPrevented).toBe(true);
   releaseHeld(handle);
   await savedStatus();
-  const after = new Event('beforeunload', { cancelable: true });
-  window.dispatchEvent(after);
-  expect(after.defaultPrevented).toBe(false);
+  // The status is drawn a moment before the warning is taken off the page.
+  await waitFor(() => {
+    const after = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(after);
+    expect(after.defaultPrevented).toBe(false);
+  });
 });
 
 test('a save that starts before React has applied the previous save is not mistaken for an outside change', async () => {
@@ -480,6 +483,107 @@ test('a save that starts before React has applied the previous save is not mista
   }
   await savedStatus();
   expect(fileData(handle).projects[0].entries[WEEK]).toEqual({ 0: 1, 1: 2 });
+});
+
+describe('the file was changed on another computer while access had lapsed', () => {
+  // This computer last saved 2h; the file has since gained 6h elsewhere.
+  const lapsed = async () => {
+    const ours = baseWorkspace(),
+      theirs = baseWorkspace();
+    ours.projects[0].entries = { [WEEK]: { 0: 2 } };
+    theirs.projects[0].entries = { [WEEK]: { 0: 2, 3: 6 } };
+    const handle = controlledHandle('TimeMaster.json', theirs);
+    handle.state.permission = 'prompt';
+    const { container } = await renderAttached(handle, ours);
+    typeHours(container, 1, 3);
+    await waitFor(
+      () => expect(statusText()).toBe('Save paused · allow access'),
+      { timeout: 3000 },
+    );
+    return { handle, container };
+  };
+  const saveNow = async () => {
+    if (!screen.queryByRole('button', { name: 'Save now' })) openFilePanel();
+    fireEvent.click(screen.getByRole('button', { name: 'Save now' }));
+    await screen.findByText('Replace newer changes in the file?');
+  };
+  const press = (name) =>
+    act(async () => {
+      fireEvent.click(screen.getAllByRole('button', { name }).at(-1));
+    });
+  const theirHours = { 0: 2, 3: 6 };
+
+  test('Save now asks, and Cancel keeps both sides', async () => {
+    const { handle, container } = await lapsed();
+    await saveNow();
+    expect(inFile(handle)).toEqual(theirHours);
+    await press('Cancel');
+    // Access is allowed now, so only the unanswered question holds saving back.
+    typeHours(container, 2, 4);
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(inFile(handle)).toEqual(theirHours);
+    expect(statusText()).toBe('Save needs attention');
+    expect(inApp(container)).toEqual({ 0: 2, 1: 3, 2: 4 });
+    // Asking again gives the same answer.
+    await saveNow();
+    expect(inFile(handle)).toEqual(theirHours);
+  });
+
+  test('a later visit still does not save over it', async () => {
+    const { handle } = await lapsed();
+    await saveNow();
+    await press('Cancel');
+    const session = saveSessionToIdb.mock.lastCall[0];
+    cleanup();
+    loadSessionFromIdb.mockResolvedValue(session);
+    const { container } = render(<App />);
+    await screen.findByTitle('Open file controls');
+    typeHours(container, 2, 4);
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    expect(inFile(handle)).toEqual(theirHours);
+    expect(statusText()).toBe('Save needs attention');
+  });
+
+  test('Replace the file saves this copy, and saving carries on', async () => {
+    const { handle, container } = await lapsed();
+    await saveNow();
+    await press('Replace the file');
+    await savedStatus();
+    expect(inFile(handle)).toEqual({ 0: 2, 1: 3 });
+    typeHours(container, 2, 4);
+    await waitFor(
+      () => expect(inFile(handle)).toEqual({ 0: 2, 1: 3, 2: 4 }),
+      { timeout: 3000 },
+    );
+  });
+
+  test('a file that changed again asks again', async () => {
+    const { handle } = await lapsed();
+    await saveNow();
+    const newest = baseWorkspace();
+    newest.projects[0].entries = { [WEEK]: { 4: 7 } };
+    handle.state.text = JSON.stringify(
+      backupPayload(newest.projects, newest.settings),
+    );
+    await press('Replace the file');
+    await screen.findByText('Replace newer changes in the file?');
+    expect(inFile(handle)).toEqual({ 4: 7 });
+  });
+
+  test('Refresh from file takes the newer hours and saves to it again', async () => {
+    const { handle, container } = await lapsed();
+    await saveNow();
+    await press('Cancel');
+    await press('Refresh from file');
+    await press('Refresh and discard');
+    await waitFor(() => expect(inApp(container)).toEqual(theirHours));
+    typeHours(container, 1, 1);
+    await savedStatus();
+    await waitFor(
+      () => expect(inFile(handle)).toEqual({ ...theirHours, 1: 1 }),
+      { timeout: 3000 },
+    );
+  });
 });
 
 test('Refresh from file asks for access after the browser was reopened', async () => {

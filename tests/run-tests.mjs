@@ -341,6 +341,17 @@ test('the editor knows when its schedule was touched',()=>{
   assert.equal(ops.scheduleChanged(draft,{...draft,unlimited:true}),true);
   assert.equal(ops.scheduleChanged(draft,{...draft,durationDays:2}),true);
 });
+test('an edit names the plans it never touched',()=>{
+  const draft={projectType:'standard',unlimited:false,hours:'10',monthlyHours:'40'},
+    after=(change)=>ops.untouchedPlans(draft,{...draft,...change});
+  assert.equal(after({monthlyHours:'30'}),'weekly');
+  assert.equal(after({hours:'12'}),'monthly');
+  assert.equal(after({hours:'12',monthlyHours:'30'}),null);
+  assert.equal(after({unlimited:true}),null);
+  assert.equal(after({projectType:'one-time',hours:'12'}),null);
+  const p={...baseProject,resourcedHours:10,weeklyOverrides:{[NEXT]:4}};
+  assert.deepEqual(editProjectRecord(p,fields({monthly:30,keepPlans:'weekly'}),'project',W).weeklyOverrides,{[NEXT]:4});
+});
 test('a one-time project edited in its short last week keeps its full-week hours',()=>{
   const p=createProjectRecord(oneTime({durationWeeks:2,durationDays:2,remainderLimit:5}),'onwards',W,'o','now');
   assert.deepEqual(p.weeklyOverrides,{[W]:20,[NEXT]:20,'2026-07-27':5});
@@ -425,6 +436,18 @@ test('reusing a project or making it one-time keeps its past hours on their week
     assert.equal(weeklyPlan(saved,'2026-06-01'),8);
   }
 });
+test('shortening a one-time project keeps weeks with logged hours on the timesheet',()=>{
+  const THIRD='2026-07-27',FIFTH='2026-08-10';
+  const tasks=[{id:'general',name:'General'},{id:'t1',name:'Build'}];
+  const p={...createProjectRecord(oneTime({durationWeeks:5,tasks}),'onwards',W,'o','now'),entries:{[THIRD]:{0:8}},taskEntries:{t1:{[FIFTH]:{1:2}}}};
+  const short=editProjectRecord(p,oneTime(),'onwards',W);
+  assert.deepEqual([W,NEXT,THIRD,'2026-08-03',FIFTH,'2026-08-17'].map((key)=>isVisible(short,key)),[true,false,true,false,true,false]);
+  // The plan still follows the new length, and a second edit changes nothing.
+  assert.deepEqual(short.weeklyOverrides,{[W]:20});
+  assert.equal(isVisible(editProjectRecord(short,oneTime({hours:12}),'onwards',W),THIRD),true);
+  // A week that was hidden on purpose stays hidden, hours or not.
+  assert.equal(isVisible(editProjectRecord({...p,hiddenWeeks:[THIRD]},oneTime(),'onwards',W),THIRD),false);
+});
 const sheet=(weekKey,dailyHours)=>({format:'timesheet',weekKey,projects:[{name:'Plans',dailyHours,totalHours:3}]});
 const bring=(projects,result)=>importProjects({projects,settings:{}},result,result.projects,W).projects[0];
 test('hours imported for a week before the project started show on that week',()=>{
@@ -433,6 +456,14 @@ test('hours imported for a week before the project started show on that week',()
   assert.equal(projectMetrics(both,PREV,{}).logged,3);
   assert.equal(isVisible(both,PREV),true);
   assert.equal(isVisible(both,'2026-06-29'),false);
+});
+test('hours imported after a one-time project ended survive an edit to its hours',()=>{
+  const ended={...createProjectRecord(oneTime(),'onwards','2026-06-01','o','now'),name:'Plans'};
+  const p=bring([ended],sheet(W,{0:5}));
+  const saved=editProjectRecord(p,oneTime({hours:12}),'onwards',W);
+  assert.equal(isVisible(saved,W),true);
+  assert.equal(isVisible(saved,PREV),false);
+  assert.equal(isVisible(saved,NEXT),false);
 });
 test('hours imported where a project was hidden show there and nowhere else',()=>{
   const p={...baseProject,name:'Plans',hiddenOnwardsFrom:PREV};

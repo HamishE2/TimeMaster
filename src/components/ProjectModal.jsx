@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   fmt,
   getCategorizedProjects,
@@ -9,6 +9,7 @@ import {
 import {
   oneTimeHours,
   scheduleChanged,
+  untouchedPlans,
   validateProjectDraft,
 } from '../lib/projectOperations.js';
 import { isGeneralTask, phaseHours } from '../lib/tasks.js';
@@ -160,6 +161,7 @@ function ProjectSteps({
   focusPhase,
   onClose,
   onSave,
+  onReuse,
   initial,
   projects = [],
   visibleProjects = [],
@@ -172,6 +174,12 @@ function ProjectSteps({
   const [draft, setDraft] = useState(() => draftOf(initial, weekKey));
   const [startFrom, setStartFrom] = useState('blank');
   const [selectedExistingId, setSelectedExistingId] = useState(null);
+  // Tells the app while this form holds a saved project's details.
+  const reusing = selectedExistingId != null;
+  useEffect(() => {
+    onReuse?.(reusing);
+    return () => onReuse?.(false);
+  }, [onReuse, reusing]);
   const [openedDraft] = useState(draft);
   const [applyScope, setApplyScope] = useState(() =>
     initial
@@ -208,14 +216,14 @@ function ProjectSteps({
     }));
 
   const oneTime = draft.projectType === 'one-time';
-  // An edit that never touches the hours keeps every week's plan as it is.
   // Choosing Unlimited also takes off a monthly limit its box no longer shows.
-  const keepSchedule =
-    !!initial &&
-    !scopeChosen &&
-    !(unlimitedChosen && draft.monthlyHours !== '') &&
-    applyScope === openedScope &&
-    !scheduleChanged(openedDraft, draft);
+  const edited = unlimitedChosen ? { ...draft, monthlyHours: '' } : draft;
+  // An edit that never touches the hours keeps every week's plan as it is, and
+  // one that only changes the monthly or the weekly hours keeps the other's.
+  const scopeUntouched =
+    !!initial && !scopeChosen && applyScope === openedScope;
+  const keepSchedule = scopeUntouched && !scheduleChanged(openedDraft, edited);
+  const keepPlans = scopeUntouched ? untouchedPlans(openedDraft, edited) : null;
   // The saved project behind the draft: the one being edited or reused.
   const source =
     initial || projects.find((project) => project.id === selectedExistingId);
@@ -418,6 +426,7 @@ function ProjectSteps({
       draft.durationDays,
       draft.remainderLimit === '' ? null : Number(draft.remainderLimit),
       { ...financeResult.value, projectworksUrl: projectworks.value ?? null },
+      ...(keepPlans ? [keepPlans] : []),
     );
     if (saved !== false) onClose();
   };
@@ -1090,7 +1099,7 @@ function ProjectSteps({
                 draft.unlimited
                   ? 'Unlimited'
                   : `${fmt(Number(draft.hours))}h a week${
-                      showSchedule && !keepSchedule
+                      showSchedule && !keepSchedule && keepPlans !== 'weekly'
                         ? `, ${scopeOptions.find((option) => option.value === applyScope)?.label.toLowerCase()}`
                         : ''
                     }`,

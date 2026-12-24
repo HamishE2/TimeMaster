@@ -18,9 +18,11 @@ import {
 } from './lib/utils.js';
 import {
   FILE_PERMISSION_CODE,
+  FileChangedError,
   FilePermissionError,
   allowRefresh,
   backupPayload,
+  checkUnchanged,
   chooseNewBackupHandle,
   downloadBackup,
   openBackup,
@@ -132,6 +134,7 @@ export default function App() {
     [week, setWeek] = useState(weekKeyFor(new Date())),
     [panel, setPanel] = useState(null),
     [edit, setEdit] = useState(null),
+    [reusing, setReusing] = useState(false),
     [focusPhase, setFocusPhase] = useState(null),
     [returnToManage, setReturnToManage] = useState(false),
     [removeTarget, setRemoveTarget] = useState(null),
@@ -167,7 +170,10 @@ export default function App() {
   const [fileName, setFileName] = useState(null),
     [fileStatus, setFileStatus] = useState('local'),
     [lastSavedAt, setLastSavedAt] = useState(null),
-    [savedFileSignature, setSavedFileSignature] = useState('');
+    [savedFileSignature, setSavedFileSignature] = useState(''),
+    // The attached file holds changes made elsewhere that nobody has agreed to
+    // replace. Kept with the browser copy, so no visit or tab saves over them.
+    [fileChanged, setFileChanged] = useState(false);
   // Ctrl/Cmd Z undoes, Ctrl Shift Z or Ctrl Y redoes. Text fields keep their
   // own native undo so typing corrections are not hijacked.
   useEffect(() => {
@@ -230,6 +236,7 @@ export default function App() {
     syncTurn = useRef(0),
     shown = useRef({ file: null, week, form: false }),
     latestSignature = useRef(workspaceSignature(empty));
+  const saveLatest = useRef(null);
   const [saveRetry, setSaveRetry] = useState(0);
   const [held, setHeld] = useState(null);
 
@@ -244,7 +251,9 @@ export default function App() {
       }
       if (next.signature !== latestSignature.current) resetData(next.data);
       latestSignature.current = next.signature;
-      saveBlocked.current = false;
+      const changed = Boolean(handle && session?.fileChanged);
+      saveBlocked.current = changed;
+      setFileChanged(changed);
       setSavedFileSignature(next.saved);
       setFile(handle);
       lostFileName.current = lost ? next.attachedName : null;
@@ -252,9 +261,11 @@ export default function App() {
       setLastSavedAt(next.savedAt);
       setFileStatus(
         handle
-          ? next.saved === next.signature
-            ? 'saved'
-            : 'dirty'
+          ? changed
+            ? 'error'
+            : next.saved === next.signature
+              ? 'saved'
+              : 'dirty'
           : lost
             ? 'error'
             : 'local',
@@ -264,6 +275,7 @@ export default function App() {
         saved: next.saved,
         name: handle?.name ?? lostFileName.current,
         generation: fileGeneration.current,
+        fileChanged: changed,
         week: null,
       };
       return { ...next, lost };
@@ -348,9 +360,12 @@ export default function App() {
     shown.current = {
       file,
       week,
-      form: panel === 'project' || panel === 'settings',
+      // A new project typed from blank holds nothing older, so it can stay open.
+      form:
+        panel === 'settings' ||
+        (panel === 'project' && (Boolean(edit) || reusing)),
     };
-  }, [file, week, panel]);
+  }, [file, week, panel, edit, reusing]);
   const currentSignature = useMemo(() => workspaceSignature(data), [data]);
   useEffect(() => {
     latestSignature.current = currentSignature;
@@ -644,6 +659,7 @@ export default function App() {
     durationDays = 0,
     remainderLimit = null,
     finance = null,
+    keepPlans = null,
   ) => {
     const fields = {
       name,
@@ -660,6 +676,7 @@ export default function App() {
       durationWeeks,
       durationDays,
       remainderLimit,
+      keepPlans,
     };
     const normal = name.trim().toLowerCase(),
       duplicate = data.projects.find(
@@ -925,6 +942,7 @@ export default function App() {
       setSavedFileSignature(signature);
       latestSignature.current = signature;
       saveBlocked.current = paused;
+      setFileChanged(false);
       sessionUnreadable.current = false;
       replaceStored.current = true;
       resetData(result.data);
@@ -1019,6 +1037,7 @@ export default function App() {
       lostFileName.current = null;
       setSavedFileSignature(signature);
       saveBlocked.current = false;
+      setFileChanged(false);
       setFile(handle);
       setFileName(handle.name);
       setLastSavedAt(savedAt);
@@ -1036,7 +1055,8 @@ export default function App() {
     }
   };
   const saveAttachedFile = useCallback(
-    async ({ notify = false } = {}) => {
+    // `replacing` is the changed file content the person agreed to replace.
+    async ({ notify = false, replacing = null } = {}) => {
       if (!file) {
         if (notify) setPanel('file');
         return false;
@@ -1062,6 +1082,15 @@ export default function App() {
             // Only a click may raise the browser's permission prompt.
             interactive: notify,
             onLate: (landedAt) => landedLate(file, signature, landedAt),
+            // While saving was paused, the file may have been changed on
+            // another computer. Never replace that without asking.
+            beforeWrite: (asked) =>
+              asked || saveBlocked.current
+                ? checkUnchanged(
+                    file,
+                    [savedFileSignature, signature, replacing].filter(Boolean),
+                  )
+                : null,
           });
         });
         // Another file was attached while this one was writing.
@@ -1073,6 +1102,7 @@ export default function App() {
         }
         setSavedFileSignature(signature);
         saveBlocked.current = false;
+        setFileChanged(false);
         setLastSavedAt(savedAt);
         setFileStatus(
           latestSignature.current === signature ? 'saved' : 'dirty',
@@ -1086,6 +1116,18 @@ export default function App() {
           saveBlocked.current = true;
           setFileStatus('permission');
           setNotice({ type: 'error', text: error.message });
+        } else if (error instanceof FileChangedError) {
+          saveBlocked.current = true;
+          setFileChanged(true);
+          setFileStatus('error');
+          setConfirm({
+            title: 'Replace newer changes in the file?',
+            text: `${error.message} Saving now replaces those changes with the workspace shown here. To use the file’s changes instead, choose Cancel, then Refresh from file.`,
+            confirmLabel: 'Replace the file',
+            danger: true,
+            action: () =>
+              saveLatest.current({ notify: true, replacing: error.signature }),
+          });
         } else {
           setFileStatus('error');
           setNotice({
@@ -1106,8 +1148,11 @@ export default function App() {
         }
       }
     },
-    [data, file, landedLate, showNewerSession],
+    [data, file, landedLate, savedFileSignature, showNewerSession],
   );
+  useEffect(() => {
+    saveLatest.current = saveAttachedFile;
+  }, [saveAttachedFile]);
   const doRefreshFile = async () => {
     if (!file) return;
     try {
@@ -1154,12 +1199,13 @@ export default function App() {
         saved: savedFileSignature,
         name: file ? file.name : lostFileName.current,
         generation: fileGeneration.current,
+        fileChanged,
         week,
       },
       previous = stored.current,
       changed =
         !revision.current ||
-        ['signature', 'saved', 'name', 'generation'].some(
+        ['signature', 'saved', 'name', 'generation', 'fileChanged'].some(
           (part) => next[part] !== previous[part],
         );
     if (
@@ -1186,6 +1232,7 @@ export default function App() {
           savedSignature: savedFileSignature,
           lastSavedAt: lastSaved.current?.getTime() ?? null,
           revision: revision.current,
+          fileChanged,
         },
         { known: replace ? null : known.current },
       )
@@ -1226,7 +1273,9 @@ export default function App() {
       // Edits undone back to the saved state leave nothing to save, so an
       // "Unsaved changes" or failed-save status must not linger.
       setFileStatus((current) =>
-        current === 'dirty' || current === 'error' ? 'saved' : current,
+        current === 'dirty' || (current === 'error' && !fileChanged)
+          ? 'saved'
+          : current,
       );
     }
     return () => {
@@ -1235,6 +1284,7 @@ export default function App() {
   }, [
     data,
     file,
+    fileChanged,
     ready,
     saveAttachedFile,
     savedFileSignature,
@@ -1812,6 +1862,7 @@ export default function App() {
           setReturnToManage(false);
         }}
         onSave={saveProject}
+        onReuse={setReusing}
         initial={edit}
         projects={data.projects}
         visibleProjects={visible}

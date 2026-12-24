@@ -76,7 +76,13 @@ describe('choosing Unlimited', () => {
   });
 
   test('clears a monthly limit an earlier save left hidden', async () => {
-    await open([project({ ...capped, resourcedHours: null })]);
+    await open([
+      project({
+        ...capped,
+        resourcedHours: null,
+        weeklyOverrides: { [NEXT]: 4 },
+      }),
+    ]);
     editProject();
     type('Client', 'Contoso');
     step('Check');
@@ -89,6 +95,7 @@ describe('choosing Unlimited', () => {
     step('Check');
     finish('Save changes');
     expect(projectMetrics(latest()[0], WEEK).status).toBe('unlimited');
+    expect(weeklyPlan(latest()[0], NEXT)).toBe(4);
   });
 
   test('keeps the typed monthly hours if the choice is changed back', async () => {
