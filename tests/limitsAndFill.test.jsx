@@ -135,3 +135,23 @@ describe('the Unlimited box in Manage projects', () => {
     expect(latest()[0].resourcedHours).toBe(null);
   });
 });
+
+test('the split box opens ready to save on 1:20', async () => {
+  await open([
+    project({
+      activities: [
+        { id: 'a', name: 'User guide', amount: 1000 },
+        { id: 'b', name: 'Workshop', amount: 1000 },
+      ],
+      entries: { [WEEK]: { 0: 4 / 3 } },
+      activityTags: { general: { [WEEK]: { 0: 'a' } } },
+    }),
+  ]);
+  fireEvent.focus(table().getByRole('textbox', { name: /General, Monday/ }));
+  press(/^Costing/);
+  fireEvent.click(screen.getByRole('option', { name: /Split across/ }));
+  expect(screen.getByLabelText('Row 1 hours').value).toBe('1.33');
+  expect(screen.getByRole('button', { name: 'Save split' }).disabled).toBe(
+    false,
+  );
+});

@@ -1333,16 +1333,15 @@ const round2 = (n) => Math.round(n * 100) / 100;
 
 // Starting rows for "Split across activities…": the current split when it
 // names a costing (picked or suggested from the note); otherwise the most
-// likely costing with all the hours plus an empty row to fill in.
+// likely costing with all the hours plus an empty row to fill in. Hours show
+// to two decimals, the most the editor takes: 1:20 (1.333…h) opens as 1.33.
 export function splitEditorRows(resolved, activities, total) {
   const ids = activities.map((activity) => activity.id),
     split = resolved?.split || {},
     named = Object.keys(split).filter((key) => ids.includes(key));
   if (named.length) {
-    const rows = named.map((key) => ({ key, hours: String(split[key]) }));
-    if (split[GENERAL_BUCKET] > 0)
-      rows.push({ key: GENERAL_BUCKET, hours: String(split[GENERAL_BUCKET]) });
-    return rows;
+    const keys = split[GENERAL_BUCKET] > 0 ? [...named, GENERAL_BUCKET] : named;
+    return keys.map((key) => ({ key, hours: String(round2(split[key])) }));
   }
   const likely =
     (resolved?.parts || [])
