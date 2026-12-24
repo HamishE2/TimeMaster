@@ -193,7 +193,10 @@ function ProjectSteps({
   );
   const [openedScope] = useState(applyScope);
   const [scopeChosen, setScopeChosen] = useState(false);
-  const [unlimitedChosen, setUnlimitedChosen] = useState(false);
+  // Set once Unlimited is chosen: the weeks picked before it, to go back to if
+  // Set hours is chosen again.
+  const [scopeBefore, setScopeBefore] = useState(null);
+  const unlimitedChosen = scopeBefore != null;
   // Every phase the dialog has seen, in order; unticking one keeps it here
   // so it can be ticked again before saving.
   const [phaseList, setPhaseList] = useState(() => draft.tasks);
@@ -313,6 +316,7 @@ function ProjectSteps({
     setSelectedExistingId(project.id);
     setPendingRemoval(null);
     setApplyScope(initial ? 'project' : 'onwards');
+    setScopeBefore(null);
   };
 
   const togglePhase = (ids) => {
@@ -501,6 +505,7 @@ function ProjectSteps({
                   setDraft(blank);
                   setPhaseList(blank.tasks);
                   setSelectedExistingId(null);
+                  setScopeBefore(null);
                   setPendingRemoval(null);
                 }
               }}
@@ -637,8 +642,10 @@ function ProjectSteps({
               if (
                 projectType === 'standard' &&
                 initial?.projectType === 'one-time'
-              )
+              ) {
                 setApplyScope('onwards');
+                if (unlimitedChosen) setScopeBefore('onwards');
+              }
             }}
             options={[
               {
@@ -713,9 +720,13 @@ function ProjectSteps({
             value={draft.unlimited ? 'unlimited' : 'set'}
             onChange={(value) => {
               set({ unlimited: value === 'unlimited' });
-              setUnlimitedChosen(value === 'unlimited');
-              if (value === 'unlimited')
+              if (value === 'unlimited') {
+                if (!unlimitedChosen) setScopeBefore(applyScope);
                 setApplyScope(initial ? 'project' : 'onwards');
+              } else if (unlimitedChosen) {
+                setApplyScope(scopeBefore);
+                setScopeBefore(null);
+              }
             }}
             options={[
               { value: 'set', label: 'Set hours', sub: 'A weekly allowance' },
@@ -781,6 +792,7 @@ function ProjectSteps({
               value={applyScope}
               onChange={(scope) => {
                 setApplyScope(scope);
+                setScopeBefore(null);
                 setScopeChosen(true);
               }}
               options={scopeOptions}

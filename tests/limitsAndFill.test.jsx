@@ -111,6 +111,76 @@ describe('choosing Unlimited', () => {
   });
 });
 
+describe('choosing Unlimited, then Set hours again', () => {
+  const save = (name) => {
+    step('Check');
+    finish(name);
+  };
+
+  test('leaves a week’s own hours on that week', async () => {
+    await open([project({ weeklyOverrides: { [WEEK]: 4, [NEXT]: 6 } })]);
+    editProject();
+    step('Hours');
+    pick(/^Unlimited/);
+    pick(/^Unlimited/);
+    pick(/^Set hours/);
+    expect(
+      screen
+        .getByRole('radio', { name: 'This week only' })
+        .getAttribute('aria-checked'),
+    ).toBe('true');
+    type('Hours a week', '5');
+    save('Save changes');
+    const [saved] = latest();
+    expect(weeklyPlan(saved, WEEK)).toBe(5);
+    expect(weeklyPlan(saved, NEXT)).toBe(6);
+    expect(weeklyPlan(saved, '2026-07-27')).toBe(10);
+  });
+
+  test('changes nothing when the hours are left as they were', async () => {
+    await open([project({ weeklyOverrides: { [WEEK]: 4, [NEXT]: 6 } })]);
+    editProject();
+    step('Hours');
+    pick(/^Unlimited/);
+    pick(/^Set hours/);
+    save('Save changes');
+    expect(latest()[0].resourcedHours).toBe(10);
+    expect(latest()[0].weeklyOverrides).toEqual({ [WEEK]: 4, [NEXT]: 6 });
+  });
+
+  test('keeps the weeks picked for a new project', async () => {
+    await open([]);
+    press('New project');
+    type('Project name', 'Rollout');
+    step('Type');
+    step('Hours');
+    type('Hours a week', '8');
+    pick('This week only');
+    pick(/^Unlimited/);
+    pick(/^Set hours/);
+    for (const name of ['Phases', 'Budget', 'Costings']) step(name);
+    save('Create project');
+    expect(isVisible(latest()[0], WEEK)).toBe(true);
+    expect(isVisible(latest()[0], NEXT)).toBe(false);
+  });
+
+  test('keeps weeks picked while a new project was Unlimited', async () => {
+    await open([]);
+    press('New project');
+    type('Project name', 'Rollout');
+    step('Type');
+    step('Hours');
+    pick(/^Unlimited/);
+    pick('Next week onwards');
+    pick(/^Set hours/);
+    type('Hours a week', '8');
+    for (const name of ['Phases', 'Budget', 'Costings']) step(name);
+    save('Create project');
+    expect(isVisible(latest()[0], WEEK)).toBe(false);
+    expect(isVisible(latest()[0], NEXT)).toBe(true);
+  });
+});
+
 describe('the Unlimited box in Manage projects', () => {
   const box = () => screen.getByRole('checkbox', { name: 'Unlimited' });
   const hours = () => screen.getByLabelText('Hours / week');
