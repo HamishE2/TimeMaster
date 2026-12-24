@@ -42,7 +42,9 @@ export default function ManageProjectRow({
 
   const toggleUnlimited = (checked) => {
     setUnlimited(checked);
-    save(name, checked, hours);
+    // Unticked with no hours yet, the box waits for them to be typed. Left
+    // blank, the project stays unlimited and the box ticks itself again.
+    if (checked || hours !== '') save(name, checked, hours);
   };
 
   return (
@@ -102,6 +104,9 @@ export default function ManageProjectRow({
       <label
         className="manage-unlimited-toggle"
         title="Use an unlimited weekly plan"
+        // Leaving a blank hours box ticks this again; a click here must act on
+        // the box as it was seen.
+        onMouseDown={(event) => event.preventDefault()}
       >
         <input
           type="checkbox"

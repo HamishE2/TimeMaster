@@ -103,3 +103,35 @@ describe('choosing Unlimited', () => {
     expect(latest()[0].monthlyResourcedHours).toBe(20);
   });
 });
+
+describe('the Unlimited box in Manage projects', () => {
+  const box = () => screen.getByRole('checkbox', { name: 'Unlimited' });
+  const hours = () => screen.getByLabelText('Hours / week');
+
+  test('unticks and takes a weekly limit', async () => {
+    await open([project({ resourcedHours: null })]);
+    openManage();
+    fireEvent.click(box());
+    expect(box().checked).toBe(false);
+    expect(hours().disabled).toBe(false);
+    fireEvent.change(hours(), { target: { value: '12' } });
+    fireEvent.blur(hours());
+    expect(latest()[0].resourcedHours).toBe(12);
+    expect(box().checked).toBe(false);
+    fireEvent.click(box());
+    expect(latest()[0].resourcedHours).toBe(null);
+    expect(box().checked).toBe(true);
+  });
+
+  test('ticks itself again when no hours are given', async () => {
+    await open([project({ resourcedHours: null })]);
+    openManage();
+    fireEvent.click(box());
+    // Pressing the box must not leave the hours box first, or the box would
+    // tick itself just before the click and be unticked again by it.
+    expect(fireEvent.mouseDown(box())).toBe(false);
+    fireEvent.blur(hours());
+    expect(box().checked).toBe(true);
+    expect(latest()[0].resourcedHours).toBe(null);
+  });
+});
