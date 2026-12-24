@@ -485,3 +485,30 @@ test('held groups keep each row’s place with its latest hours and drop deleted
   assert.deepEqual(held.map((g)=>[g.key,g.projects]),[['under',now]]);
 });
 }
+{
+const {isNewerSession,oneTabAtATime,restoreSession,sameFile}=await import('../src/lib/session.js');
+test('a stored copy is newer only when it has a revision this tab never saw',()=>{
+  assert.equal(isNewerSession(null,[]),false);
+  assert.equal(isNewerSession({data:{}},['a']),false);
+  assert.equal(isNewerSession({revision:'a'},['a','b']),false);
+  assert.equal(isNewerSession({revision:'c'},['a','b']),true);
+});
+test('sessions stored before revisions restore with their data, file and saved state',()=>{
+  const data=backupPayload([{...baseProject}],{theme:'dark'});
+  const old=restoreSession({data,fileHandle:{name:'T.json'},savedSignature:workspaceSignature(data),lastSavedAt:5},{projects:[],settings:{}});
+  assert.equal(old.data.projects[0].id,'p1');
+  assert.equal(old.saved,old.signature);
+  assert.equal(old.attachedName,'T.json');
+  assert.equal(old.savedAt.getTime(),5);
+  const blank={projects:[],settings:{}};
+  assert.equal(restoreSession(null,blank).data,blank);
+});
+await asyncTest('file saves still run, once, where the browser has no locks',async()=>{
+  let runs=0;
+  assert.equal(await oneTabAtATime(async()=>{runs+=1;return 'saved'}),'saved');
+  await assert.rejects(oneTabAtATime(async()=>{runs+=1;throw new Error('disk')}),/disk/);
+  assert.equal(await sameFile({isSameEntry:async()=>true},{}),true);
+  assert.equal(await sameFile({isSameEntry:async()=>{throw new Error('gone')}},{}),false);
+  assert.ok(runs>=2);
+});
+}

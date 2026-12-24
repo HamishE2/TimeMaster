@@ -1,6 +1,13 @@
 // Typing hours across a row whose usage group or filter match changes as it is
 // saved: the row stays put, so the next box keeps focus and what is typed.
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import App from '../src/App.jsx';
 import { loadSessionFromIdb, saveSessionToIdb } from '../src/lib/idb.js';

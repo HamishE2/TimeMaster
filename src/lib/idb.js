@@ -1,3 +1,5 @@
+import { isNewerSession } from './session.js';
+
 const DB_NAME = 'ResourcingTrackerDB';
 const DB_VERSION = 1;
 const STORE_NAME = 'SessionStore';
@@ -63,17 +65,38 @@ export async function writeSessionRecord(put, record) {
 }
 
 // record: { fileHandle, attachedName, weekKey, data, savedSignature,
-// lastSavedAt }. attachedName survives a handle that cannot be stored, so the
+// lastSavedAt, revision }. attachedName survives a handle that cannot be stored, so the
 // next visit knows which file to ask for again.
-export async function saveSessionToIdb(record) {
+// `known` lists the revisions this tab has shown or written. A stored copy
+// with any other revision is newer work from another tab: it is left alone and
+// the result says { stale: true }. The check and the write share one
+// transaction, so no other tab can save in between.
+export async function saveSessionToIdb(record, { known = null } = {}) {
   const db = await getDB();
+  let stale = false;
   const put = (value) =>
     new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(value, 'currentSession');
+      const tx = db.transaction(STORE_NAME, 'readwrite'),
+        store = tx.objectStore(STORE_NAME),
+        write = () => store.put(value, 'currentSession');
       settle(tx, resolve, reject);
+      if (!known) {
+        write();
+        return;
+      }
+      const current = store.get('currentSession');
+      current.onsuccess = () => {
+        stale = isNewerSession(current.result, known);
+        if (!stale) write();
+      };
+      // A copy that cannot be read cannot be shown either: write over it.
+      current.onerror = (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        write();
+      };
     });
-  return writeSessionRecord(put, record);
+  return { ...(await writeSessionRecord(put, record)), stale };
 }
 
 export async function loadSessionFromIdb() {

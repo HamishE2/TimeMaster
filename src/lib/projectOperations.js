@@ -48,7 +48,9 @@ const oneTimePlans = (fields, start) => {
     totalWeeks = oneTimeLength(fields);
   for (let i = 0; i < totalWeeks; i++)
     plans[shiftWeek(start, i)] =
-      i === totalWeeks - 1 && fields.durationDays > 0 && fields.durationWeeks > 0
+      i === totalWeeks - 1 &&
+      fields.durationDays > 0 &&
+      fields.durationWeeks > 0
         ? fields.remainderLimit
         : fields.hours;
   return plans;
@@ -75,7 +77,9 @@ export function oneTimeHours(project) {
     first = Object.keys(project.weeklyOverrides || {})
       .filter((key) => key >= start)
       .sort()[0];
-  return first == null ? project.resourcedHours : project.weeklyOverrides[first];
+  return first == null
+    ? project.resourcedHours
+    : project.weeklyOverrides[first];
 }
 
 // Whether the project editor's schedule (type, length, hours) was edited.

@@ -34,7 +34,9 @@ function installFakeIndexedDb() {
                 tx.error = new DOMException('Quota exceeded', 'QuotaExceededError');
                 tx.onabort?.();
               } else tx.oncomplete?.();
-            }, 1);
+              // Long enough for a read in the same transaction to come first,
+              // as a real transaction waits for its requests.
+            }, 5);
             return tx;
           },
         };
@@ -80,4 +82,24 @@ test('reuses one connection and reopens after another tab upgrades it', async ()
   expect(fake.dbs[0].close).toHaveBeenCalled();
   expect((await loadSessionFromIdb()).weekKey).toBe('2026-07-20');
   expect(fake.opens).toBe(2);
+});
+
+test('a copy another tab saved since is left alone and reported as stale', async () => {
+  const { saveSessionToIdb } = await import('../src/lib/idb.js');
+  const record = (revision, projects) => ({
+    fileHandle: null,
+    weekKey: '2026-07-13',
+    data: { projects },
+    revision,
+  });
+  const save = (value, known) => saveSessionToIdb(value, { known });
+  expect((await save(record('a1', [1]), ['a1'])).stale).toBe(false);
+  // The other tab loaded a1, then saved b1.
+  expect((await save(record('b1', [1, 2]), ['a1', 'b1'])).stale).toBe(false);
+  // This tab has never shown b1, so its older copy must not replace it.
+  expect((await save(record('a2', [1, 9]), ['a1', 'a2'])).stale).toBe(true);
+  expect(fake.stored.get('currentSession').data).toEqual({ projects: [1, 2] });
+  // Opening a file replaces the copy on purpose.
+  expect((await saveSessionToIdb(record('a3', [7]))).stale).toBe(false);
+  expect(fake.stored.get('currentSession').data).toEqual({ projects: [7] });
 });

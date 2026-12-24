@@ -112,7 +112,8 @@ export function saveEntryNoteRecord(
   tag = null,
 ) {
   const id = noteTaskId(taskId),
-    entries = id === GENERAL_NOTE_ID ? project.entries : project.taskEntries?.[id];
+    entries =
+      id === GENERAL_NOTE_ID ? project.entries : project.taskEntries?.[id];
   if ((String(text ?? '').trim() || tag) && entries?.[week]?.[day] == null)
     return project;
   const next = setEntryNoteRecord(project, taskId, week, day, text);

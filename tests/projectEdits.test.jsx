@@ -44,7 +44,9 @@ const open = async (projects, weekKey = WEEK) => {
 };
 const latest = () => saveSessionToIdb.mock.lastCall[0].data.projects;
 const step = (name) =>
-  fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${name}, `) }));
+  fireEvent.click(
+    screen.getByRole('button', { name: new RegExp(`^${name}, `) }),
+  );
 const editProject = () =>
   fireEvent.click(
     within(screen.getByRole('table')).getByRole('button', { name: 'Intranet' }),
