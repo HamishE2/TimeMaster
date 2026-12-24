@@ -43,7 +43,13 @@ const workspace = () => ({
 const payload = () => backupPayload(workspace().projects, workspace().settings);
 const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 const openTab = async () => {
+  const { writes } = store;
   const { container } = render(<App />);
+  // Ready once it shows the sheet and has stored what it loaded.
+  await waitFor(() => {
+    expect(container.querySelector('table')).toBeTruthy();
+    expect(store.writes).toBeGreaterThan(writes);
+  });
   await settle();
   const cell = (day) =>
     container.querySelector(`input[data-entry="p1||${day}"]`);
@@ -100,17 +106,16 @@ test('changing week in an older tab never puts its old copy back', async () => {
   const first = await openTab(),
     second = await openTab();
   first.log(0, 3);
-  await settle();
+  await waitFor(() => expect(storedHours()).toEqual({ 0: 3 }));
   expect(second.hours(0)).toBe('');
   fireEvent.click(second.view.getByRole('button', { name: 'Next week' }));
-  await settle();
+  await settle(150);
   expect(storedHours()).toEqual({ 0: 3 });
   // It keeps its own week and now holds the newer hours.
   expect(second.week()).toBe(NEXT);
   expect(second.toast()).toBe('');
   fireEvent.click(second.view.getByRole('button', { name: 'Previous week' }));
-  await settle();
-  expect(second.hours(0)).toBe('3');
+  await waitFor(() => expect(second.hours(0)).toBe('3'));
   expect(storedHours()).toEqual({ 0: 3 });
 });
 
@@ -119,15 +124,13 @@ test('an edit in an older tab is refused with a message, not swapped for newer w
   const first = await openTab(),
     second = await openTab();
   first.log(0, 3);
-  await settle();
+  await waitFor(() => expect(storedHours()).toEqual({ 0: 3 }));
   second.log(1, 2);
-  await settle();
-  expect(storedHours()).toEqual({ 0: 3 });
+  await waitFor(() => expect(second.hours(0)).toBe('3'));
   expect(second.toast()).toMatch(/changed in another tab.*make it again/);
-  expect(second.hours(0)).toBe('3');
+  expect(storedHours()).toEqual({ 0: 3 });
   second.log(1, 2);
-  await settle();
-  expect(storedHours()).toEqual({ 0: 3, 1: 2 });
+  await waitFor(() => expect(storedHours()).toEqual({ 0: 3, 1: 2 }));
 });
 
 test('undo in one tab cannot reach back past the other tab’s work', async () => {
@@ -149,9 +152,11 @@ test('a form filled from the older copy closes instead of saving over newer work
   fireEvent.click(second.view.getByRole('button', { name: 'Settings' }));
   expect(second.container.querySelector('.modal')).toBeTruthy();
   first.log(0, 3);
-  await waitFor(() => expect(second.hours(0)).toBe('3'));
+  await waitFor(() =>
+    expect(second.toast()).toMatch(/form that was open here was closed/),
+  );
+  expect(second.hours(0)).toBe('3');
   expect(second.container.querySelector('.modal')).toBeNull();
-  expect(second.toast()).toMatch(/form that was open here was closed/);
 });
 
 test('a copy stored before this version still opens and saves in both tabs', async () => {
@@ -159,8 +164,7 @@ test('a copy stored before this version still opens and saves in both tabs', asy
   const only = await openTab();
   expect(store.session.revision).toBeTruthy();
   only.log(0, 1);
-  await settle();
-  expect(storedHours()).toEqual({ 0: 1 });
+  await waitFor(() => expect(storedHours()).toEqual({ 0: 1 }));
 });
 
 // One attached file, shared by both tabs. `delay` slows each write down.
@@ -284,6 +288,6 @@ test('a file attached in one tab is attached in the other', async () => {
   });
   await waitFor(() => expect(second.status()).toMatch(/^Saved /));
   fireEvent.click(second.view.getByRole('button', { name: 'Next week' }));
-  await settle();
+  await waitFor(() => expect(store.session.weekKey).toBe(NEXT));
   expect(store.session.fileHandle).toBe(handle);
 });
