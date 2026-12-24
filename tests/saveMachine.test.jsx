@@ -10,7 +10,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import App from '../src/App.jsx';
 import { loadSessionFromIdb, saveSessionToIdb } from '../src/lib/idb.js';
 import {
@@ -643,4 +643,65 @@ test('an edit waiting to be saved cannot follow a refresh into the file', async 
   await new Promise((resolve) => setTimeout(resolve, 1200));
   expect(inFile(handle)).toEqual({ 0: 1 });
   expect(statusText()).toMatch(/^Saved /);
+});
+
+// A save the app gives up on (after 20 seconds) that reaches the file later.
+describe('a very slow save that lands after the app reported a problem', () => {
+  const pass = (ms) => act(() => vi.advanceTimersByTimeAsync(ms));
+  let handle, container;
+  beforeEach(async () => {
+    handle = controlledHandle('TimeMaster.json');
+    container = await savedOnce(handle);
+    vi.useFakeTimers();
+    handle.state.hold = true;
+    typeHours(container, 1, 2);
+    await pass(1000);
+    expect(statusText()).toBe('Saving…');
+    await pass(21000);
+    expect(statusText()).toBe('Save needs attention');
+    expect(inFile(handle)).toEqual({ 0: 1 });
+  });
+  afterEach(() => vi.useRealTimers());
+  const undo = () => fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true });
+  const settledAs = async (hours) => {
+    await pass(1000);
+    await pass(1000);
+    expect(inApp(container)).toEqual(hours);
+    expect(inFile(handle)).toEqual(hours);
+    expect(statusText()).toMatch(/^Saved /);
+  };
+
+  test('says Saved once it lands', async () => {
+    releaseHeld(handle);
+    await settledAs({ 0: 1, 1: 2 });
+  });
+  test('undoing afterwards writes the undone hours', async () => {
+    releaseHeld(handle);
+    await pass(100);
+    undo();
+    await settledAs({ 0: 1 });
+  });
+  test('undoing before it lands is written again after it', async () => {
+    undo();
+    await pass(1000);
+    releaseHeld(handle);
+    await settledAs({ 0: 1 });
+  });
+  test('refreshing before it lands does not leave the discarded edit in the file', async () => {
+    openFilePanel();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh from file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh and discard' }));
+    await pass(100);
+    expect(inApp(container)).toEqual({ 0: 1 });
+    releaseHeld(handle);
+    await settledAs({ 0: 1 });
+  });
+  test('an edit saved before it lands is saved again after it', async () => {
+    const stuck = handle.state.held.splice(0);
+    handle.state.hold = false;
+    typeHours(container, 2, 3);
+    await settledAs({ 0: 1, 1: 2, 2: 3 });
+    stuck.forEach((resolve) => resolve());
+    await settledAs({ 0: 1, 1: 2, 2: 3 });
+  });
 });

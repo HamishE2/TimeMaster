@@ -202,6 +202,7 @@ export class FilePermissionError extends Error {
 // `interactive` must only be true while handling a click: browsers refuse (or
 // silently ignore) permission prompts without a user gesture, so an autosave
 // reports FilePermissionError instead of asking.
+// A write that times out can still land later; `onLate` is told when it does.
 export async function writeHandle(
   handle,
   data,
@@ -209,6 +210,7 @@ export async function writeHandle(
     timeoutMs = FILE_TIMEOUT_MS,
     permissionTimeoutMs = PERMISSION_TIMEOUT_MS,
     interactive = true,
+    onLate = null,
   } = {},
 ) {
   const step = (promise, ms = timeoutMs) => withTimeout(promise, ms, handle.name);
@@ -226,15 +228,14 @@ export async function writeHandle(
       throw new Error('Permission to write the TimeMaster file was not granted.');
   }
 
-  const writable = await step(handle.createWritable());
+  const writable = await step(handle.createWritable()),
+    writing = Promise.resolve()
+      .then(() => writable.write(JSON.stringify(data, null, 2)))
+      .then(() => writable.close());
   try {
-    await step(
-      Promise.resolve()
-        .then(() => writable.write(JSON.stringify(data, null, 2)))
-        .then(() => writable.close()),
-      timeoutMs * 2,
-    );
+    await step(writing, timeoutMs * 2);
   } catch (error) {
+    writing.then(() => onLate?.(new Date())).catch(() => {});
     // Leave the file as it was rather than half-written.
     Promise.resolve()
       .then(() => writable.abort?.())

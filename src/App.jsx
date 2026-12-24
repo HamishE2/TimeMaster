@@ -938,6 +938,13 @@ export default function App() {
     },
     [resetData],
   );
+  // A save given up on landed after all, over whatever the file held by then.
+  // Saying so makes anything newer here count as unsaved, so it saves again.
+  const landedLate = useCallback(async (handle, signature, landedAt) => {
+    if (!(await sameFile(shown.current.file, handle))) return;
+    setSavedFileSignature(signature);
+    setLastSavedAt(landedAt);
+  }, []);
   // Reads or replaces a file. When it is the attached one, that waits for a
   // save still writing to it, which would otherwise land afterwards.
   const betweenSaves = async (handle, task) =>
@@ -1004,7 +1011,9 @@ export default function App() {
         payload = backupPayload(data.projects, data.settings),
         signature = workspaceSignature(payload),
         savedAt = await betweenSaves(handle, () =>
-          writeHandle(handle, payload),
+          writeHandle(handle, payload, {
+            onLate: (landedAt) => landedLate(handle, signature, landedAt),
+          }),
         );
       fileGeneration.current += 1;
       lostFileName.current = null;
@@ -1052,6 +1061,7 @@ export default function App() {
           return writeHandle(file, payload, {
             // Only a click may raise the browser's permission prompt.
             interactive: notify,
+            onLate: (landedAt) => landedLate(file, signature, landedAt),
           });
         });
         // Another file was attached while this one was writing.
@@ -1096,7 +1106,7 @@ export default function App() {
         }
       }
     },
-    [data, file, showNewerSession],
+    [data, file, landedLate, showNewerSession],
   );
   const doRefreshFile = async () => {
     if (!file) return;
