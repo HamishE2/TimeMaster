@@ -23,6 +23,74 @@ const knownWeeks = (project) =>
     ...Object.keys(project.frontloads || {}).map((key) => shiftWeek(key, 1)),
   ]);
 
+// The plans of every known week before `start`, written down week by week so
+// a new plan from `start` onwards never reaches back to them. null keeps a
+// week that had no plan unlimited.
+const pastPlans = (project, start) => {
+  const plans = Object.fromEntries(
+    Object.entries(project.weeklyOverrides || {}).filter(
+      ([key]) => key < start,
+    ),
+  );
+  for (const key of knownWeeks(project))
+    if (key < start && !Object.hasOwn(plans, key))
+      plans[key] = project.resourcedHours ?? null;
+  return plans;
+};
+
+const oneTimeLength = (fields) =>
+  fields.durationWeeks + (fields.durationDays > 0 ? 1 : 0);
+
+// A one-time project's plan: the same hours every full week, then its own
+// hours for a last part week.
+const oneTimePlans = (fields, start) => {
+  const plans = {},
+    totalWeeks = oneTimeLength(fields);
+  for (let i = 0; i < totalWeeks; i++)
+    plans[shiftWeek(start, i)] =
+      i === totalWeeks - 1 && fields.durationDays > 0 && fields.durationWeeks > 0
+        ? fields.remainderLimit
+        : fields.hours;
+  return plans;
+};
+
+// Runs a project as one-time from `start`, keeping what earlier weeks had.
+const applyOneTimeSchedule = (project, next, fields, start) => {
+  applyMonthlyScope(project, next, 'onwards', start, null);
+  next.resourcedHours = null;
+  next.weeklyOverrides = {
+    ...pastPlans(project, start),
+    ...oneTimePlans(fields, start),
+  };
+  next.visibleOnwardsFrom = start;
+  next.hiddenWeeks = (project.hiddenWeeks || []).filter((key) => key < start);
+  next.hiddenOnwardsFrom = shiftWeek(start, oneTimeLength(fields));
+  return next;
+};
+
+// The hours a one-time project was set up with, whichever of its weeks is on
+// screen: its first planned week, never the shorter last part week.
+export function oneTimeHours(project) {
+  const start = project.visibleOnwardsFrom || '',
+    first = Object.keys(project.weeklyOverrides || {})
+      .filter((key) => key >= start)
+      .sort()[0];
+  return first == null ? project.resourcedHours : project.weeklyOverrides[first];
+}
+
+// Whether the project editor's schedule (type, length, hours) was edited.
+// When it was not, saving uses the 'keep' scope and leaves every plan alone.
+export const scheduleChanged = (before, after) =>
+  [
+    'projectType',
+    'durationWeeks',
+    'durationDays',
+    'remainderLimit',
+    'unlimited',
+    'hours',
+    'monthlyHours',
+  ].some((field) => before[field] !== after[field]);
+
 const commonFields = (project, fields, week) => {
   const tasks = fields.tasks?.length
     ? fields.tasks
@@ -105,17 +173,6 @@ export function createProjectRecord(
   const isOneTime = fields.projectType === 'one-time';
 
   if (isOneTime) {
-    const totalWeeks = fields.durationWeeks + (fields.durationDays > 0 ? 1 : 0);
-    const overrides = {};
-    for (let i = 0; i < totalWeeks; i++) {
-      const key = shiftWeek(week, i);
-      if (i === totalWeeks - 1 && fields.durationDays > 0) {
-        overrides[key] =
-          fields.durationWeeks === 0 ? fields.hours : fields.remainderLimit;
-      } else {
-        overrides[key] = fields.hours;
-      }
-    }
     return {
       id,
       name: fields.name,
@@ -136,11 +193,11 @@ export function createProjectRecord(
       taskEntries: {},
       taskRows: {},
       entries: {},
-      weeklyOverrides: overrides,
+      weeklyOverrides: oneTimePlans(fields, week),
       frontloads: {},
       hiddenWeeks: [],
       visibleOnwardsFrom: week,
-      hiddenOnwardsFrom: shiftWeek(week, totalWeeks),
+      hiddenOnwardsFrom: shiftWeek(week, oneTimeLength(fields)),
       createdAt,
       projectType: 'one-time',
       durationWeeks: fields.durationWeeks,
@@ -184,6 +241,7 @@ export function createProjectRecord(
 
 export function editProjectRecord(project, fields, scope, week) {
   const next = commonFields(project, fields, week);
+  if (scope === 'keep') return next;
 
   if (fields.projectType === 'one-time') {
     // A converted standard project starts its temporary schedule now.  An
@@ -192,47 +250,15 @@ export function editProjectRecord(project, fields, scope, week) {
       project.projectType === 'one-time'
         ? project.visibleOnwardsFrom || week
         : week;
-    const totalWeeks = fields.durationWeeks + (fields.durationDays > 0 ? 1 : 0);
-    // Preserve historical allocations, but replace the temporary schedule and
-    // any future standard allocations from its new start point.
-    const overrides = Object.fromEntries(
-      Object.entries(project.weeklyOverrides || {}).filter(
-        ([key]) => key < startWeek,
-      ),
-    );
-
-    for (let i = 0; i < totalWeeks; i++) {
-      const key = shiftWeek(startWeek, i);
-      if (i === totalWeeks - 1 && fields.durationDays > 0) {
-        overrides[key] =
-          fields.durationWeeks === 0 ? fields.hours : fields.remainderLimit;
-      } else {
-        overrides[key] = fields.hours;
-      }
-    }
-
-    next.resourcedHours = null;
-    next.monthlyResourcedHours = null;
-    next.monthlyOverrides = {};
-    next.weeklyOverrides = overrides;
-    next.visibleOnwardsFrom = startWeek;
-    next.hiddenWeeks = (project.hiddenWeeks || []).filter(
-      (key) => key < startWeek,
-    );
-    next.hiddenOnwardsFrom = shiftWeek(startWeek, totalWeeks);
-
-    return next;
+    return applyOneTimeSchedule(project, next, fields, startWeek);
   }
 
   const overrides = { ...(project.weeklyOverrides || {}) };
   if (project.projectType === 'one-time') {
     // Removing the temporary type must also remove its expiry and generated
     // future overrides, otherwise a newly-standard project still disappears.
-    const retained = Object.fromEntries(
-      Object.entries(overrides).filter(([key]) => key < week),
-    );
     next.resourcedHours = fields.hours;
-    next.weeklyOverrides = retained;
+    next.weeklyOverrides = pastPlans(project, week);
     next.hiddenWeeks = (project.hiddenWeeks || []).filter((key) => key < week);
     next.hiddenOnwardsFrom = null;
     next.visibleOnwardsFrom =
@@ -263,17 +289,8 @@ export function editProjectRecord(project, fields, scope, week) {
     }
     next.weeklyOverrides = overrides;
   } else {
-    for (const key of knownWeeks(project)) {
-      if (
-        key < week &&
-        overrides[key] === undefined &&
-        project.resourcedHours != null
-      )
-        overrides[key] = project.resourcedHours;
-      if (key >= week) delete overrides[key];
-    }
     next.resourcedHours = fields.hours;
-    next.weeklyOverrides = overrides;
+    next.weeklyOverrides = pastPlans(project, week);
     next.hiddenWeeks = (project.hiddenWeeks || []).filter((key) => key < week);
     next.hiddenOnwardsFrom = null;
     if (next.visibleOnwardsFrom && next.visibleOnwardsFrom > week)
@@ -286,9 +303,12 @@ export function editProjectRecord(project, fields, scope, week) {
 export function restoreProjectRecord(project, fields, scope, week) {
   const start = scope === 'next-onwards' ? shiftWeek(week, 1) : week;
   const next = commonFields(project, fields, week);
+  next.archived = false;
+  // A one-time project runs again for the length chosen, then hides.
+  if (fields.projectType === 'one-time')
+    return applyOneTimeSchedule(project, next, fields, week);
   const overrides = { ...(project.weeklyOverrides || {}) };
   applyMonthlyScope(project, next, scope, start, fields.monthly);
-  next.archived = false;
 
   if (scope === 'week') {
     if (fields.hours == null) delete overrides[week];
@@ -304,17 +324,8 @@ export function restoreProjectRecord(project, fields, scope, week) {
     if (next.hiddenOnwardsFrom && next.hiddenOnwardsFrom <= week)
       next.hiddenOnwardsFrom = shiftWeek(week, 1);
   } else {
-    for (const key of knownWeeks(project)) {
-      if (
-        key < start &&
-        overrides[key] === undefined &&
-        project.resourcedHours != null
-      )
-        overrides[key] = project.resourcedHours;
-      if (key >= start) delete overrides[key];
-    }
     next.resourcedHours = fields.hours;
-    next.weeklyOverrides = overrides;
+    next.weeklyOverrides = pastPlans(project, start);
     next.hiddenWeeks = (project.hiddenWeeks || []).filter((key) => key < start);
     next.visibleOnwardsFrom = start;
     next.hiddenOnwardsFrom = null;
@@ -515,6 +526,9 @@ export function placeTaskRecord(
 }
 
 export function showProjectRecord(project, targetWeek) {
+  // Shown again after its end, a one-time project stays for that week only.
+  const reopened =
+    project.projectType === 'one-time' ? shiftWeek(targetWeek, 1) : null;
   return {
     ...project,
     archived: false,
@@ -524,11 +538,30 @@ export function showProjectRecord(project, targetWeek) {
     hiddenOnwardsFrom:
       project.hiddenOnwardsFrom && project.hiddenOnwardsFrom > targetWeek
         ? project.hiddenOnwardsFrom
-        : null,
+        : project.hiddenOnwardsFrom
+          ? reopened
+          : null,
     visibleOnwardsFrom:
       project.visibleOnwardsFrom && project.visibleOnwardsFrom > targetWeek
         ? targetWeek
         : project.visibleOnwardsFrom,
+  };
+}
+
+// Shows a project on one week, because hours were logged to it there, without
+// changing whether any other week shows it.
+export function revealWeekRecord(project, week) {
+  const hiddenWeeks = (project.hiddenWeeks || []).filter((key) => key !== week),
+    end = project.hiddenOnwardsFrom,
+    ended = end && end <= week;
+  if (ended)
+    for (let key = end; key < week; key = shiftWeek(key, 1))
+      if (!hiddenWeeks.includes(key)) hiddenWeeks.push(key);
+  return {
+    ...project,
+    archived: false,
+    hiddenWeeks,
+    ...(ended ? { hiddenOnwardsFrom: shiftWeek(week, 1) } : {}),
   };
 }
 

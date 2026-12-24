@@ -316,3 +316,97 @@ test('rate levels normalise, start empty and drop a role that no longer exists',
 test('costings keep their level label and projects keep a valid Projectworks link',()=>{assert.equal(B.normaliseActivities([{id:'a',name:'A',amount:1,levelId:'cert'}])[0].levelId,'cert');assert.equal('levelId' in B.normaliseActivities([{id:'a',name:'A',amount:1,levelId:''}])[0],false);assert.equal(B.parseProjectworksUrl(' https://acme.projectworks.io/projects/1 ').value,'https://acme.projectworks.io/projects/1');assert.ok(B.parseProjectworksUrl('acme.projectworks.io').error);assert.ok(B.parseProjectworksUrl('javascript:alert(1)').error);assert.equal(B.parseProjectworksUrl('').value,null);const m=U.migrateBackup({projects:[{id:'a',name:'A',projectworksUrl:'nope'},{id:'b',name:'B',projectworksUrl:'https://x.io/p'},{id:'c',name:'C'}]}).projects;assert.equal(m[0].projectworksUrl,null);assert.equal(m[1].projectworksUrl,'https://x.io/p');assert.equal('projectworksUrl' in m[2],false);assert.equal(B.applyProjectFinance(base(),{budget:1,activities:[],projectworksUrl:'https://x.io/q'}).projectworksUrl,'https://x.io/q');assert.equal('projectworksUrl' in B.applyProjectFinance(base(),{budget:1,activities:[]}),false)});
 test('other people’s history is dropped: it never lands in spend, General or any phase',()=>{const others={id:'o',label:'Team',unit:'hours',who:'others',levelId:'assoc',total:50,phases:{d:10},activities:{ws:20}};const mine={id:'m',unit:'hours',total:30,phases:{d:30}};const p={...base(),historicalUsage:[others,mine]};const f=B.projectFinance(p,settings,W);assert.deepEqual(f.history.records.map(r=>r.id),['m']);assert.equal(f.history.spent,3000);assert.equal(f.spent,3200);assert.equal(f.phases.find(x=>x.id==='d').spent,3000);assert.equal(f.phases.find(x=>x.id==='general').spent,200);assert.equal(f.activities.find(a=>a.id==='ws').spent,0);assert.equal('mine' in f.history,false);const n=B.normaliseProjectFinance(p);assert.deepEqual(n.historicalUsage.map(r=>r.id),['m']);assert.equal('who' in n.historicalUsage[0],false);const w=U.migrateBackup({projects:[p],settings:{}});assert.deepEqual(w.projects[0].historicalUsage.map(r=>r.id),['m']);const draft=B.validateHistoricalDraft({unit:'hours',who:'others',levelId:'assoc',total:'5'},base());assert.equal('who' in draft.record,false);assert.equal('levelId' in draft.record,false);assert.equal('who' in B.historicalDraftOf(others),false)});
 }
+{
+const ops=await import('../src/lib/projectOperations.js');
+const {importProjects}=await import('../src/lib/projectImport.js');
+const W='2026-07-13',PREV='2026-07-06',NEXT='2026-07-20',LATER='2026-08-24';
+const fields=(extra={})=>({name:'Plans',hours:10,isBillable:true,monthly:null,historical:0,client:'New client',code:'',status:'active',color:'#000',projectType:'standard',durationWeeks:1,durationDays:0,remainderLimit:null,...extra});
+const oneTime=(extra={})=>fields({projectType:'one-time',hours:20,...extra});
+
+test('saving an edit that leaves the schedule alone keeps every weekly and monthly plan',()=>{
+  const p={...baseProject,resourcedHours:10,monthlyResourcedHours:40,weeklyOverrides:{[NEXT]:4},monthlyOverrides:{[NEXT]:20},hiddenWeeks:[PREV]};
+  const saved=editProjectRecord(p,fields({monthly:40}),'keep',W);
+  assert.equal(saved.client,'New client');
+  assert.deepEqual(saved.weeklyOverrides,{[NEXT]:4});
+  assert.deepEqual(saved.monthlyOverrides,{[NEXT]:20});
+  assert.equal(weeklyPlan(saved,W),10);
+  assert.deepEqual(saved.hiddenWeeks,[PREV]);
+});
+test('the editor knows when its schedule was touched',()=>{
+  const draft={projectType:'standard',durationWeeks:1,durationDays:0,remainderLimit:'',unlimited:false,hours:'10',monthlyHours:'',client:'A'};
+  assert.equal(ops.scheduleChanged(draft,{...draft,client:'B'}),false);
+  assert.equal(ops.scheduleChanged(draft,{...draft,hours:'12'}),true);
+  assert.equal(ops.scheduleChanged(draft,{...draft,unlimited:true}),true);
+  assert.equal(ops.scheduleChanged(draft,{...draft,durationDays:2}),true);
+});
+test('a one-time project edited in its short last week keeps its full-week hours',()=>{
+  const p=createProjectRecord(oneTime({durationWeeks:2,durationDays:2,remainderLimit:5}),'onwards',W,'o','now');
+  assert.deepEqual(p.weeklyOverrides,{[W]:20,[NEXT]:20,'2026-07-27':5});
+  assert.equal(ops.oneTimeHours(p),20);
+  assert.deepEqual(editProjectRecord(p,oneTime({durationWeeks:2,durationDays:2,remainderLimit:5}),'keep','2026-07-27').weeklyOverrides,p.weeklyOverrides);
+  assert.equal(ops.oneTimeHours({...p,weeklyOverrides:{[PREV]:3,...p.weeklyOverrides}}),20);
+});
+test('reusing a finished one-time project runs for its length and then hides',()=>{
+  const ended=createProjectRecord(oneTime({hours:8}),'onwards','2026-06-01','o','now');
+  ended.entries={'2026-06-01':{0:3}};
+  const again=restoreProjectRecord(ended,oneTime(),'onwards',W);
+  assert.equal(again.projectType,'one-time');
+  assert.equal(isVisible(again,W),true);
+  assert.equal(weeklyPlan(again,W),20);
+  assert.equal(again.hiddenOnwardsFrom,NEXT);
+  assert.equal(isVisible(again,LATER),false);
+  assert.equal(weeklyPlan(again,'2026-06-01'),8);
+});
+test('showing a finished one-time project on one week does not make it permanent',()=>{
+  const ended=createProjectRecord(oneTime(),'onwards','2026-06-01','o','now');
+  const shown=ops.showProjectRecord(ended,W);
+  assert.equal(isVisible(shown,W),true);
+  assert.equal(isVisible(shown,NEXT),false);
+  // A standard project still comes back for good.
+  assert.equal(isVisible(ops.showProjectRecord({...baseProject,hiddenOnwardsFrom:PREV},W),LATER),true);
+});
+test('a plan set from this week onwards leaves an unlimited past unlimited',()=>{
+  const p={...baseProject,resourcedHours:null,entries:{[PREV]:{0:7.5,1:7.5}}};
+  for(const saved of [editProjectRecord(p,fields(),'onwards',W),restoreProjectRecord(p,fields(),'onwards',W)]){
+    assert.equal(weeklyPlan(saved,PREV),null);
+    assert.equal(projectMetrics(saved,PREV,{}).status,'unlimited');
+    assert.equal(weeklyPlan(saved,W),10);
+    // null is stored, so the past stays unlimited after a reload.
+    assert.equal(weeklyPlan(migrateBackup({projects:[saved]}).projects[0],PREV),null);
+  }
+});
+test('reusing a project or making it one-time keeps its past hours on their weeks',()=>{
+  const p={...baseProject,entries:{'2026-06-01':{0:4}},tasks:[{id:'general',name:'General'},{id:'t1',name:'Build'}],taskEntries:{t1:{'2026-06-08':{1:2}}},hiddenOnwardsFrom:'2026-06-15'};
+  const f={tasks:p.tasks};
+  const reused=restoreProjectRecord(p,fields(f),'onwards',W);
+  const converted=editProjectRecord({...p,hiddenOnwardsFrom:null},oneTime(f),'onwards',W);
+  for(const saved of [reused,converted]){
+    assert.equal(isVisible(saved,'2026-06-01'),true);
+    assert.equal(isVisible(saved,'2026-06-08'),true);
+    assert.equal(isVisible(saved,'2026-06-22'),false);
+    assert.equal(weeklyPlan(saved,'2026-06-01'),8);
+  }
+});
+const sheet=(weekKey,dailyHours)=>({format:'timesheet',weekKey,projects:[{name:'Plans',dailyHours,totalHours:3}]});
+const bring=(projects,result)=>importProjects({projects,settings:{}},result,result.projects,W).projects[0];
+test('hours imported for a week before the project started show on that week',()=>{
+  const first=bring([],sheet(W,{0:1}));
+  const both=bring([first],sheet(PREV,{0:1,1:2}));
+  assert.equal(projectMetrics(both,PREV,{}).logged,3);
+  assert.equal(isVisible(both,PREV),true);
+  assert.equal(isVisible(both,'2026-06-29'),false);
+});
+test('hours imported where a project was hidden show there and nowhere else',()=>{
+  const p={...baseProject,name:'Plans',hiddenOnwardsFrom:PREV};
+  const saved=bring([p],sheet(NEXT,{0:1}));
+  assert.deepEqual([PREV,W,NEXT,LATER].map((w)=>isVisible(saved,w)),[false,false,true,false]);
+  assert.equal(isVisible(bring([{...baseProject,name:'Plans',hiddenWeeks:[W]}],sheet(W,{0:1})),W),true);
+  // An empty timesheet row does not bring a hidden project back.
+  assert.equal(isVisible(bring([p],sheet(NEXT,{})),NEXT),false);
+});
+test('importing one week of plans changes only that week',()=>{
+  const p={...baseProject,name:'Plans',resourcedHours:10};
+  const saved=bring([p],{format:'resourcing',weekKey:W,projects:[{name:'Plans',resourcedHours:4}]});
+  assert.deepEqual([PREV,W,NEXT].map((w)=>weeklyPlan(saved,w)),[10,4,10]);
+});
+}

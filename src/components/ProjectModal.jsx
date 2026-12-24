@@ -6,7 +6,11 @@ import {
   monthlyPlan,
   uuid,
 } from '../lib/utils.js';
-import { validateProjectDraft } from '../lib/projectOperations.js';
+import {
+  oneTimeHours,
+  scheduleChanged,
+  validateProjectDraft,
+} from '../lib/projectOperations.js';
 import { isGeneralTask, phaseHours } from '../lib/tasks.js';
 import {
   BUDGET_FOCUS,
@@ -101,10 +105,14 @@ function draftOf(project, weekKey) {
   const unlimitedBase =
     project?.resourcedHours === null || project?.resourcedHours === undefined;
   const override =
-    project?.weeklyOverrides && Object.hasOwn(project.weeklyOverrides, weekKey);
-  const hours = override
-    ? project.weeklyOverrides[weekKey]
-    : project?.resourcedHours;
+    !oneTime &&
+    project?.weeklyOverrides &&
+    Object.hasOwn(project.weeklyOverrides, weekKey);
+  const hours = oneTime
+    ? oneTimeHours(project)
+    : override
+      ? project.weeklyOverrides[weekKey]
+      : project?.resourcedHours;
   const monthly = project ? monthlyPlan(project, weekKey) : null;
   const finance = financeDraftOf(project);
   return {
@@ -123,7 +131,7 @@ function draftOf(project, weekKey) {
     // A new project starts with hours to fill in, not Unlimited.
     unlimited: !project
       ? false
-      : override
+      : override || oneTime
         ? hours === null || hours === undefined
         : unlimitedBase,
     hours: hours === null || hours === undefined ? '' : String(hours),
@@ -164,6 +172,7 @@ function ProjectSteps({
   const [draft, setDraft] = useState(() => draftOf(initial, weekKey));
   const [startFrom, setStartFrom] = useState('blank');
   const [selectedExistingId, setSelectedExistingId] = useState(null);
+  const [openedDraft] = useState(draft);
   const [applyScope, setApplyScope] = useState(() =>
     initial
       ? initial.weeklyOverrides &&
@@ -174,6 +183,8 @@ function ProjectSteps({
         : 'project'
       : 'onwards',
   );
+  const [openedScope] = useState(applyScope);
+  const [scopeChosen, setScopeChosen] = useState(false);
   // Every phase the dialog has seen, in order; unticking one keeps it here
   // so it can be ticked again before saving.
   const [phaseList, setPhaseList] = useState(() => draft.tasks);
@@ -196,6 +207,15 @@ function ProjectSteps({
     }));
 
   const oneTime = draft.projectType === 'one-time';
+  // An edit that never touches the hours keeps every week's plan as it is.
+  const keepSchedule =
+    !!initial &&
+    !scopeChosen &&
+    applyScope === openedScope &&
+    !scheduleChanged(openedDraft, draft);
+  // The saved project behind the draft: the one being edited or reused.
+  const source =
+    initial || projects.find((project) => project.id === selectedExistingId);
   const tasks = draft.tasks;
   const phases = tasks.filter((task) => !isGeneralTask(task));
   const ownRate = parseRate(draft.finance.hourlyRate ?? '').value ?? null;
@@ -273,13 +293,14 @@ function ProjectSteps({
   const inDays = draft.finance.activities.some(
     (activity) => activity.unit === 'days',
   );
-  const tagCounts = activityTagCounts(initial);
+  const tagCounts = activityTagCounts(source);
 
   const fillFrom = (project) => {
     const next = draftOf(project, weekKey);
     setDraft(next);
     setPhaseList(next.tasks);
     setSelectedExistingId(project.id);
+    setPendingRemoval(null);
     setApplyScope(initial ? 'project' : 'onwards');
   };
 
@@ -288,7 +309,7 @@ function ProjectSteps({
     const dropped = tasks.find(
       (task) => !keep.has(task.id) && !isGeneralTask(task),
     );
-    if (dropped && hasPhaseTime(initial, dropped.id)) {
+    if (dropped && hasPhaseTime(source, dropped.id)) {
       setPendingRemoval(dropped);
       return;
     }
@@ -373,7 +394,7 @@ function ProjectSteps({
       draft.name.trim(),
       draft.unlimited ? null : Number(draft.hours),
       draft.isBillable,
-      applyScope,
+      keepSchedule ? 'keep' : applyScope,
       oneTime || draft.monthlyHours === '' ? null : Number(draft.monthlyHours),
       oneTime || draft.historicalMonthly === ''
         ? 0
@@ -466,6 +487,7 @@ function ProjectSteps({
                   setDraft(blank);
                   setPhaseList(blank.tasks);
                   setSelectedExistingId(null);
+                  setPendingRemoval(null);
                 }
               }}
               options={[
@@ -742,7 +764,10 @@ function ProjectSteps({
               label="Applies from"
               cols={scopeOptions.length > 3 ? 2 : 3}
               value={applyScope}
-              onChange={setApplyScope}
+              onChange={(scope) => {
+                setApplyScope(scope);
+                setScopeChosen(true);
+              }}
               options={scopeOptions}
             />
           )}
@@ -761,7 +786,7 @@ function ProjectSteps({
             value={tasks.map((task) => task.id)}
             onChange={togglePhase}
             options={phaseList.map((task) => {
-              const logged = initial ? phaseHours(initial, task.id) : 0;
+              const logged = source ? phaseHours(source, task.id) : 0;
               return {
                 value: task.id,
                 label: task.name,
@@ -777,7 +802,7 @@ function ProjectSteps({
           {pendingRemoval && (
             <StepNote tone="warn">
               Removing {pendingRemoval.name} also removes its{' '}
-              {fmt(phaseHours(initial, pendingRemoval.id))}h of logged time.{' '}
+              {fmt(phaseHours(source, pendingRemoval.id))}h of logged time.{' '}
               <button
                 type="button"
                 className="link"
@@ -1059,7 +1084,7 @@ function ProjectSteps({
                 draft.unlimited
                   ? 'Unlimited'
                   : `${fmt(Number(draft.hours))}h a week${
-                      showSchedule
+                      showSchedule && !keepSchedule
                         ? `, ${scopeOptions.find((option) => option.value === applyScope)?.label.toLowerCase()}`
                         : ''
                     }`,

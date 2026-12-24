@@ -103,12 +103,19 @@ export function parseHours(value) {
   const n = Number(s);
   return n <= 24 ? { value: n } : { error: 'A day cannot exceed 24 hours.' };
 }
+const hasLoggedHours = (project, key) =>
+  [project.entries, ...taskEntrySources(project)].some((entries) =>
+    Object.values(entries?.[key] || {}).some((value) => hoursValue(value) > 0),
+  );
+// A week before the project's start still shows it when hours were logged
+// there: they count towards its totals, so they must stay in view.
 export function isVisible(project, key) {
   return (
     !project.archived &&
     !(project.hiddenWeeks || []).includes(key) &&
     !(project.hiddenOnwardsFrom && key >= project.hiddenOnwardsFrom) &&
-    !(project.visibleOnwardsFrom && key < project.visibleOnwardsFrom)
+    (!(project.visibleOnwardsFrom && key < project.visibleOnwardsFrom) ||
+      hasLoggedHours(project, key))
   );
 }
 export function weeklyPlan(project, key) {
