@@ -21,7 +21,11 @@ let tauri;
 beforeEach(async () => {
   tauri = {
     dialog: { save: vi.fn(), message: vi.fn(async () => {}) },
-    fs: { writeTextFile: vi.fn(async () => {}) },
+    fs: {
+      writeTextFile: vi.fn(async () => {}),
+      rename: async () => {},
+      remove: async () => {},
+    },
     window: {
       getCurrentWindow: () => ({ onCloseRequested: async () => () => {} }),
     },

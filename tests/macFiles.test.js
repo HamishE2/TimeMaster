@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import {
   installMacFilePickers,
   reviveMacHandle,
@@ -43,6 +43,8 @@ beforeEach(() => {
   installMacFilePickers();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
+  localStorage.clear();
   delete window.__TAURI__;
   delete window.showOpenFilePicker;
   delete window.showSaveFilePicker;
@@ -270,4 +272,103 @@ test('a downloaded file that stops responding does not blame a browser', async (
   );
   expect(error).toBeInstanceOf(FileUnresponsiveError);
   expect(error.message).not.toMatch(/browser|online only/);
+});
+
+// A write empties the file before filling it, so a full disk leaves nothing.
+const BACKUP = '/Users/h/Documents/backup.json';
+function fillDisk({ only = () => true } = {}) {
+  const { fs } = window.__TAURI__;
+  const write = fs.writeTextFile;
+  let full = true;
+  fs.writeTextFile = async (p, text) => {
+    if (!full || !only(p)) return write(p, text);
+    disk.set(p, '');
+    full = false;
+    throw failure(28, 'No space left on device');
+  };
+}
+// Outside the home folder the app may write only the exact file picked.
+function onlyAllow(path) {
+  const { fs } = window.__TAURI__;
+  const write = fs.writeTextFile;
+  fs.writeTextFile = async (p, text) => {
+    if (p !== path) throw `forbidden path: ${p}`;
+    return write(p, text);
+  };
+}
+const exportTo = (path) => {
+  answers.push(path);
+  return downloadBlob(new Blob(['new']), 'backup.json');
+};
+
+test('an export that fails keeps the backup it was replacing', async () => {
+  disk.set(BACKUP, 'old');
+  fillDisk();
+  expect(await exportTo(BACKUP)).toBe(false);
+  expect(Object.fromEntries(disk)).toEqual({ [BACKUP]: 'old' });
+  expect(await exportTo(BACKUP)).toBe(true);
+  expect(Object.fromEntries(disk)).toEqual({ [BACKUP]: 'new' });
+});
+
+test('an export outside the home folder still works, and keeps the old backup if it fails', async () => {
+  const usb = '/Volumes/USB/backup.json';
+  disk.set(usb, 'old');
+  fillDisk();
+  onlyAllow(usb);
+  expect(await exportTo(usb)).toBe(false);
+  expect(Object.fromEntries(disk)).toEqual({ [usb]: 'old' });
+  expect(await exportTo(usb)).toBe(true);
+  expect(Object.fromEntries(disk)).toEqual({ [usb]: 'new' });
+});
+
+// Starts a save that has written its temp file but never gets further.
+async function saveThatNeverEnds() {
+  const { fs } = window.__TAURI__;
+  const write = fs.writeTextFile;
+  fs.writeTextFile = async (p, text) => {
+    await write(p, text);
+    return new Promise(() => {});
+  };
+  writeHandle(reviveMacHandle({ macPath: PATH }), workspace).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  fs.writeTextFile = write;
+}
+const tempFiles = () => [...disk.keys()].filter((p) => p !== PATH);
+const later = (minutes) => {
+  const now = Date.now() + minutes * 60000;
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+};
+
+test('copies left by quitting mid-save go after a later good save', async () => {
+  const theirs = `${PATH}.timemaster-saving-notes`;
+  disk.set(theirs, 'not made by the app');
+  await saveThatNeverEnds();
+  await saveThatNeverEnds();
+  expect(tempFiles()).toHaveLength(3);
+  // The next launch starts afresh.
+  vi.resetModules();
+  const nextLaunch = await import('../src/lib/macFiles.js');
+  const save = async (path) => {
+    const handle = nextLaunch.reviveMacHandle({ macPath: path });
+    await writeHandle(handle, workspace, { interactive: false });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  // Too recent to be sure that nothing is still using them.
+  await save(PATH);
+  expect(tempFiles()).toHaveLength(3);
+  later(5);
+  // Saving another file leaves this one's alone.
+  await save('/Users/h/Other.json');
+  disk.delete('/Users/h/Other.json');
+  expect(tempFiles()).toHaveLength(3);
+  await save(PATH);
+  expect(tempFiles()).toEqual([theirs]);
+});
+
+test('a temp file that a running save still uses is never cleaned up', async () => {
+  await saveThatNeverEnds();
+  later(5);
+  await writeHandle(reviveMacHandle({ macPath: PATH }), workspace);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(tempFiles()).toHaveLength(1);
 });

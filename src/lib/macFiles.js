@@ -81,6 +81,72 @@ function replaceInOrder(path, order, isAborted, replace) {
   return run;
 }
 
+// Quitting in the middle of a save leaves its temp file behind, so the app
+// keeps a list of the ones it makes and removes any left over after a later
+// good save to the same file. Only files on that list are ever removed.
+const TEMP_KEY = 'timemaster.mac-temp-files';
+// A save is given up on after 20 seconds, so by now nothing else (such as a
+// second copy of the app) can still be using a temp file this old.
+const TEMP_LEFT_MS = 60000;
+const tempsInUse = new Set();
+
+function changeTemps(change) {
+  try {
+    const temps = JSON.parse(localStorage.getItem(TEMP_KEY)) || {};
+    change(temps);
+    localStorage.setItem(TEMP_KEY, JSON.stringify(temps));
+    return temps;
+  } catch {
+    return {}; // storage unavailable: leftovers stay until removed by hand
+  }
+}
+const forgetTemp = (temp) => changeTemps((temps) => delete temps[temp]);
+
+// Not waited for, so a stalled disk cannot hold up a save's result.
+function removeTemp(temp) {
+  window.__TAURI__.fs.remove(temp).then(
+    () => forgetTemp(temp),
+    (error) => {
+      // Already gone. Anything else is tried again after a later save.
+      if (/os error 2\b/i.test(String(error?.message || error)))
+        forgetTemp(temp);
+    },
+  );
+}
+
+function removeLeftovers(path) {
+  const temps = changeTemps(() => {});
+  for (const [temp, made] of Object.entries(temps))
+    if (
+      made.path === path &&
+      !tempsInUse.has(temp) &&
+      Date.now() - made.at > TEMP_LEFT_MS
+    )
+      removeTemp(temp);
+}
+
+// Writes beside the file, then renames over it, so OneDrive (or a crash)
+// never sees a half-written file and a failed write leaves the old one alone.
+async function replaceFile(path, content, order, isAborted = () => false) {
+  const { fs } = window.__TAURI__;
+  const temp = `${path}.timemaster-saving-${uuid()}`;
+  let landed = false;
+  tempsInUse.add(temp);
+  changeTemps((temps) => (temps[temp] = { path, at: Date.now() }));
+  try {
+    await fs.writeTextFile(temp, content);
+    landed = await replaceInOrder(path, order, isAborted, () =>
+      fs.rename(temp, path),
+    );
+  } finally {
+    tempsInUse.delete(temp);
+    if (landed) {
+      forgetTemp(temp);
+      removeLeftovers(path);
+    } else removeTemp(temp);
+  }
+}
+
 function makeHandle(path) {
   let onlineOnly = false;
   return {
@@ -127,27 +193,13 @@ function makeHandle(path) {
         async write(chunk) {
           content += chunk;
         },
-        // Write beside the file, then rename over it, so OneDrive (or a
-        // crash) never sees a half-written file.
         async close() {
           if (aborted) return;
-          const { fs } = window.__TAURI__;
-          const temp = `${path}.timemaster-saving-${uuid()}`;
-          let landed = false;
-          try {
-            await fs.writeTextFile(temp, content);
-            landed = await replaceInOrder(
-              path,
-              order,
-              () => aborted,
-              () => fs.rename(temp, path),
-            );
-          } catch (error) {
-            throw fileError(error, path, 'save');
-          } finally {
-            // Not waited for, so a stalled disk cannot hold up the result.
-            if (!landed) fs.remove(temp).catch(() => {});
-          }
+          await replaceFile(path, content, order, () => aborted).catch(
+            (error) => {
+              throw fileError(error, path, 'save');
+            },
+          );
         },
         async abort() {
           aborted = true;
@@ -181,10 +233,22 @@ export async function waitForMacPlugins(timeoutMs = 3000) {
   return Boolean(ready());
 }
 
+// Writes straight into the file, putting back what it held if that fails.
+async function overwriteFile(path, text) {
+  const { fs } = window.__TAURI__;
+  const before = await fs.readTextFile(path).catch(() => null);
+  try {
+    await fs.writeTextFile(path, text);
+  } catch (error) {
+    if (before !== null) await fs.writeTextFile(path, before).catch(() => {});
+    throw error;
+  }
+}
+
 // WebKit in the Mac app cancels every download, so a download becomes a
-// Save dialog followed by a direct write. Resolves to false when cancelled.
+// Save dialog followed by a write. Resolves to false when cancelled.
 export async function saveDownload(blob, name) {
-  const { dialog, fs } = window.__TAURI__;
+  const { dialog } = window.__TAURI__;
   const extension = name.includes('.') ? name.split('.').pop() : '';
   const path = await dialog.save({
     defaultPath: name,
@@ -194,9 +258,16 @@ export async function saveDownload(blob, name) {
   });
   if (!path) return false;
   const text = await blob.text();
-  await fs.writeTextFile(path, text).catch((error) => {
+  try {
+    await replaceFile(path, text, (saveCount += 1)).catch((error) => {
+      // Some places, such as an external drive, allow only the exact file
+      // that was picked, with nothing beside it.
+      if (!/forbidden path|os error (1|13)\b/i.test(String(error))) throw error;
+      return overwriteFile(path, text);
+    });
+  } catch (error) {
     throw fileError(error, path, 'save');
-  });
+  }
   return true;
 }
 
