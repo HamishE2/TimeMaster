@@ -84,6 +84,47 @@ export async function readHandle(handle, timeoutMs = FILE_TIMEOUT_MS) {
   };
 }
 
+export class FileChangedError extends Error {
+  constructor(name, signature) {
+    super(`${name} was changed somewhere else since TimeMaster last saved it.`);
+    this.name = 'FileChangedError';
+    // What the file holds, so replacing it can be agreed to.
+    this.signature = signature;
+  }
+}
+
+// Throws FileChangedError unless the file still holds one of the `expected`
+// signatures. A missing or empty file has nothing to lose.
+export async function checkUnchanged(handle, expected, timeoutMs = FILE_TIMEOUT_MS) {
+  // Older copies lack defaults that opening them fills in. A missing
+  // createdAt is filled with the time of opening, so it is left out.
+  const comparable = (text) => {
+    try {
+      const { projects, settings } = migrateBackup(JSON.parse(text));
+      return workspaceSignature({
+        projects: projects.map((project) => ({
+          ...project,
+          createdAt: undefined,
+        })),
+        settings,
+      });
+    } catch {
+      return text;
+    }
+  };
+  let text;
+  try {
+    const file = await withTimeout(handle.getFile(), timeoutMs, handle.name);
+    text = await withTimeout(file.text(), timeoutMs, handle.name);
+  } catch (error) {
+    if (error?.name === 'NotFoundError') return;
+    throw error;
+  }
+  const found = comparable(text);
+  if (text.trim() && !expected.some((known) => comparable(known) === found))
+    throw new FileChangedError(handle.name, found);
+}
+
 // Asks to read and save an attached file. Browsers only raise the prompt for a
 // click, and forget the answer once every TimeMaster tab is closed. Resolves
 // to whether saving is allowed.
@@ -203,6 +244,8 @@ export class FilePermissionError extends Error {
 // silently ignore) permission prompts without a user gesture, so an autosave
 // reports FilePermissionError instead of asking.
 // A write that times out can still land later; `onLate` is told when it does.
+// `beforeWrite` runs once writing is allowed, told whether that had to be asked
+// for, and stops the write by throwing.
 export async function writeHandle(
   handle,
   data,
@@ -211,14 +254,15 @@ export async function writeHandle(
     permissionTimeoutMs = PERMISSION_TIMEOUT_MS,
     interactive = true,
     onLate = null,
+    beforeWrite = null,
   } = {},
 ) {
   const step = (promise, ms = timeoutMs) => withTimeout(promise, ms, handle.name);
-  const permission = { mode: 'readwrite' };
-  if (
-    typeof handle.queryPermission === 'function' &&
-    (await step(handle.queryPermission(permission))) !== 'granted'
-  ) {
+  const permission = { mode: 'readwrite' },
+    asks =
+      typeof handle.queryPermission === 'function' &&
+      (await step(handle.queryPermission(permission))) !== 'granted';
+  if (asks) {
     if (!interactive || typeof handle.requestPermission !== 'function')
       throw new FilePermissionError(handle.name);
     if (
@@ -227,6 +271,7 @@ export async function writeHandle(
     )
       throw new Error('Permission to write the TimeMaster file was not granted.');
   }
+  await beforeWrite?.(asks);
 
   const writable = await step(handle.createWritable()),
     writing = Promise.resolve()
