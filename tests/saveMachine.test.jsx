@@ -481,3 +481,103 @@ test('a save that starts before React has applied the previous save is not mista
   await savedStatus();
   expect(fileData(handle).projects[0].entries[WEEK]).toEqual({ 0: 1, 1: 2 });
 });
+
+test('Refresh from file asks for access after the browser was reopened', async () => {
+  // Reopening the browser forgets the permission, and reading then throws.
+  const newer = baseWorkspace();
+  newer.projects[0].entries = { [WEEK]: { 0: 6 } };
+  const handle = controlledHandle('TimeMaster.json', newer);
+  handle.state.permission = 'prompt';
+  const read = handle.getFile;
+  handle.getFile = async () => {
+    if (handle.state.permission !== 'granted')
+      throw new DOMException(
+        'The request is not allowed by the user agent or the platform in the current context.',
+        'NotAllowedError',
+      );
+    return read();
+  };
+  const older = backupPayload(
+    baseWorkspace().projects,
+    baseWorkspace().settings,
+  );
+  loadSessionFromIdb.mockResolvedValue({
+    fileHandle: handle,
+    weekKey: WEEK,
+    data: older,
+    savedSignature: workspaceSignature(older),
+  });
+  const { container } = render(<App />);
+  await screen.findByTitle('Open file controls');
+  const refresh = async () => {
+    if (!screen.queryByRole('button', { name: 'Refresh from file' }))
+      openFilePanel();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh from file' }));
+    });
+  };
+  // Refused: it says what to do, keeps the workspace and writes nothing.
+  handle.state.grant = 'denied';
+  await refresh();
+  expect(screen.getByRole('status').textContent).toMatch(
+    /needs your permission to open TimeMaster\.json\. Choose Refresh from file again/,
+  );
+  expect(cell(container, 0).value).toBe('');
+  handle.state.permission = 'prompt';
+  handle.state.grant = 'granted';
+  await refresh();
+  await waitFor(() => expect(cell(container, 0).value).toBe('6'));
+  expect(screen.getByRole('status').textContent).toContain(
+    'Refreshed from TimeMaster.json.',
+  );
+  expect(handle.state.writes).toBe(0);
+  // The same prompt covers saving, so the next edit reaches the file.
+  typeHours(container, 1, 2);
+  await savedStatus();
+  expect(fileData(handle).projects[0].entries[WEEK]).toEqual({ 0: 6, 1: 2 });
+});
+
+test('the first edit after opening a file saves to it', async () => {
+  // A picked file can be read straight away but not written.
+  loadSessionFromIdb.mockResolvedValue(null);
+  const handle = controlledHandle('TimeMaster.json');
+  handle.state.permission = 'prompt';
+  const { container } = render(<App />);
+  await screen.findByTitle('Open file controls');
+  pickers.open.push(handle);
+  openFilePanel();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /Choose existing JSON/ }));
+  });
+  await waitFor(() => expect(statusText()).toMatch(/^Saved /));
+  expect(handle.requestPermission).toHaveBeenCalledTimes(1);
+  const week = saveSessionToIdb.mock.lastCall[0].weekKey;
+  typeHours(container, 0, 1);
+  await waitFor(() => expect(handle.state.writes).toBe(1), { timeout: 3000 });
+  await savedStatus();
+  expect(fileData(handle).projects[0].entries[week]).toEqual({ 0: 1 });
+});
+
+test('a file opened without permission to save says so and Save now allows it', async () => {
+  loadSessionFromIdb.mockResolvedValue(null);
+  const handle = controlledHandle('TimeMaster.json');
+  handle.state.permission = 'prompt';
+  handle.state.grant = 'denied';
+  const { container } = render(<App />);
+  await screen.findByTitle('Open file controls');
+  pickers.open.push(handle);
+  openFilePanel();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: /Choose existing JSON/ }));
+  });
+  await waitFor(() => expect(statusText()).toBe('Save paused · allow access'));
+  const toast = [...document.querySelectorAll('.toast')].at(-1).textContent;
+  expect(toast).toMatch(/Opened TimeMaster\.json\..*Choose Save now/);
+  expect(toast).not.toMatch(/Edits will save back/);
+  expect(cell(container, 0)).toBeTruthy();
+  handle.state.grant = 'granted';
+  if (!screen.queryByRole('button', { name: 'Save now' })) openFilePanel();
+  fireEvent.click(screen.getByRole('button', { name: 'Save now' }));
+  await savedStatus();
+  expect(handle.state.writes).toBe(1);
+});

@@ -84,6 +84,48 @@ export async function readHandle(handle, timeoutMs = FILE_TIMEOUT_MS) {
   };
 }
 
+// Asks to read and save an attached file. Browsers only raise the prompt for a
+// click, and forget the answer once every TimeMaster tab is closed. Resolves
+// to whether saving is allowed.
+async function askForAccess(handle, permissionTimeoutMs) {
+  if (typeof handle.queryPermission !== 'function') return true;
+  const permission = { mode: 'readwrite' },
+    ask = (promise, ms) => withTimeout(promise, ms, handle.name);
+  try {
+    return (
+      (await ask(handle.queryPermission(permission), FILE_TIMEOUT_MS)) ===
+        'granted' ||
+      (await ask(handle.requestPermission(permission), permissionTimeoutMs)) ===
+        'granted'
+    );
+  } catch {
+    // Refused, ignored or not available: the file may still be readable.
+    return false;
+  }
+}
+
+// Reads an attached file for a click on "Refresh from file", asking for access
+// first when the browser has forgotten it. `canSave` says whether later edits
+// can be saved without asking again.
+export async function refreshHandle(
+  handle,
+  { permissionTimeoutMs = PERMISSION_TIMEOUT_MS } = {},
+) {
+  const canSave = await askForAccess(handle, permissionTimeoutMs);
+  if (
+    !canSave &&
+    (await withTimeout(
+      handle.queryPermission({ mode: 'read' }),
+      FILE_TIMEOUT_MS,
+      handle.name,
+    )) !== 'granted'
+  )
+    throw new Error(
+      `TimeMaster needs your permission to open ${handle.name}. Choose Refresh from file again and allow it.`,
+    );
+  return { ...(await readHandle(handle)), canSave };
+}
+
 export async function openBackup() {
   if (supportsFileSystemAccess()) {
     const [handle] = await window.showOpenFilePicker({
@@ -95,7 +137,10 @@ export async function openBackup() {
         },
       ],
     });
-    return readHandle(handle);
+    // Picking a file only lets the page read it. Ask to save to it now, while
+    // the browser still counts this as a click: autosave cannot ask later.
+    const canSave = await askForAccess(handle, PERMISSION_TIMEOUT_MS);
+    return { ...(await readHandle(handle)), canSave };
   }
 
   return new Promise((resolve, reject) => {

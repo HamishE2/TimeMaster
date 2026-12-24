@@ -19,11 +19,12 @@ import {
 } from './lib/utils.js';
 import {
   FILE_PERMISSION_CODE,
+  FilePermissionError,
   backupPayload,
   chooseNewBackupHandle,
   downloadBackup,
   openBackup,
-  readHandle,
+  refreshHandle,
   supportsFileSystemAccess,
   workspaceSignature,
   writeHandle,
@@ -840,12 +841,14 @@ export default function App() {
   };
   const attachLoadedFile = useCallback(
     (result) => {
+      // Opened for reading only: saving waits for Save now, which can ask.
+      const paused = Boolean(result.handle) && !result.canSave;
       const signature = workspaceSignature(result.data);
       fileGeneration.current += 1;
       lostFileName.current = null;
       setSavedFileSignature(signature);
       latestSignature.current = signature;
-      saveBlocked.current = false;
+      saveBlocked.current = paused;
       sessionUnreadable.current = false;
       resetData(result.data);
       setFile(result.handle);
@@ -853,18 +856,19 @@ export default function App() {
       setLastSavedAt(
         result.lastModified ? new Date(result.lastModified) : new Date(),
       );
-      setFileStatus(result.handle ? 'saved' : 'local');
+      setFileStatus(paused ? 'permission' : result.handle ? 'saved' : 'local');
+      return paused ? ` ${new FilePermissionError(result.name).message}` : '';
     },
     [resetData],
   );
   const doOpenFile = async () => {
     try {
-      const result = await openBackup();
-      attachLoadedFile(result);
+      const result = await openBackup(),
+        paused = attachLoadedFile(result);
       setNotice({
         type: 'success',
         text: result.handle
-          ? `Opened ${result.name}. Edits will save back to this file.`
+          ? `Opened ${result.name}.${paused || ' Edits will save back to this file.'}`
           : `Imported ${result.name}. Direct saving requires Chrome or Edge.`,
       });
     } catch (error) {
@@ -988,9 +992,12 @@ export default function App() {
   const doRefreshFile = async () => {
     if (!file) return;
     try {
-      const result = await readHandle(file);
-      attachLoadedFile(result);
-      setNotice({ type: 'success', text: `Refreshed from ${result.name}.` });
+      const result = await refreshHandle(file),
+        paused = attachLoadedFile(result);
+      setNotice({
+        type: 'success',
+        text: `Refreshed from ${result.name}.${paused}`,
+      });
     } catch (error) {
       setNotice({
         type: 'error',
