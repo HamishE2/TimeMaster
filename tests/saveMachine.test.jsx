@@ -10,7 +10,7 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import App from '../src/App.jsx';
 import { loadSessionFromIdb, saveSessionToIdb } from '../src/lib/idb.js';
 import {
@@ -580,4 +580,128 @@ test('a file opened without permission to save says so and Save now allows it', 
   fireEvent.click(screen.getByRole('button', { name: 'Save now' }));
   await savedStatus();
   expect(handle.state.writes).toBe(1);
+});
+
+// Attached, with one edit already saved, so there is something to undo to.
+const savedOnce = async (handle) => {
+  const { container } = await renderAttached(handle);
+  typeHours(container, 0, 1);
+  await savedStatus();
+  return container;
+};
+const inApp = (container) =>
+  Object.fromEntries(
+    [0, 1, 2, 3, 4]
+      .map((day) => [day, Number(cell(container, day).value)])
+      .filter(([, hours]) => hours),
+  );
+const inFile = (handle) => fileData(handle).projects[0].entries[WEEK] ?? {};
+
+for (const [how, button, confirm] of [
+  ['refreshing from', 'Refresh from file', 'Refresh and discard'],
+  ['reopening', /Choose existing JSON/, 'Replace workspace'],
+])
+  test(`${how} the file during a save shows what the file ends up holding`, async () => {
+    const handle = controlledHandle('TimeMaster.json');
+    const container = await savedOnce(handle);
+    handle.state.hold = true;
+    typeHours(container, 1, 2);
+    await waitFor(() => expect(statusText()).toBe('Saving…'), { timeout: 3000 });
+    pickers.open.push(handle);
+    openFilePanel();
+    fireEvent.click(screen.getByRole('button', { name: button }));
+    fireEvent.click(screen.getByRole('button', { name: confirm }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    releaseHeld(handle);
+    await waitFor(() =>
+      expect(screen.getByText(/^(Refreshed from|Opened) /)).toBeTruthy(),
+    );
+    await savedStatus();
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    // The save that was already writing landed, so the app shows it too.
+    expect(inFile(handle)).toEqual({ 0: 1, 1: 2 });
+    expect(inApp(container)).toEqual(inFile(handle));
+    expect(statusText()).toMatch(/^Saved /);
+  });
+
+test('an edit waiting to be saved cannot follow a refresh into the file', async () => {
+  const handle = controlledHandle('TimeMaster.json');
+  const container = await savedOnce(handle);
+  // The file is slow to read, longer than the autosave delay.
+  const read = handle.getFile;
+  handle.getFile = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    return read();
+  };
+  typeHours(container, 1, 2);
+  openFilePanel();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh from file' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh and discard' }));
+  await waitFor(() => expect(inApp(container)).toEqual({ 0: 1 }), {
+    timeout: 4000,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  expect(inFile(handle)).toEqual({ 0: 1 });
+  expect(statusText()).toMatch(/^Saved /);
+});
+
+// A save the app gives up on (after 20 seconds) that reaches the file later.
+describe('a very slow save that lands after the app reported a problem', () => {
+  const pass = (ms) => act(() => vi.advanceTimersByTimeAsync(ms));
+  let handle, container;
+  beforeEach(async () => {
+    handle = controlledHandle('TimeMaster.json');
+    container = await savedOnce(handle);
+    vi.useFakeTimers();
+    handle.state.hold = true;
+    typeHours(container, 1, 2);
+    await pass(1000);
+    expect(statusText()).toBe('Saving…');
+    await pass(21000);
+    expect(statusText()).toBe('Save needs attention');
+    expect(inFile(handle)).toEqual({ 0: 1 });
+  });
+  afterEach(() => vi.useRealTimers());
+  const undo = () => fireEvent.keyDown(document.body, { key: 'z', ctrlKey: true });
+  const settledAs = async (hours) => {
+    await pass(1000);
+    await pass(1000);
+    expect(inApp(container)).toEqual(hours);
+    expect(inFile(handle)).toEqual(hours);
+    expect(statusText()).toMatch(/^Saved /);
+  };
+
+  test('says Saved once it lands', async () => {
+    releaseHeld(handle);
+    await settledAs({ 0: 1, 1: 2 });
+  });
+  test('undoing afterwards writes the undone hours', async () => {
+    releaseHeld(handle);
+    await pass(100);
+    undo();
+    await settledAs({ 0: 1 });
+  });
+  test('undoing before it lands is written again after it', async () => {
+    undo();
+    await pass(1000);
+    releaseHeld(handle);
+    await settledAs({ 0: 1 });
+  });
+  test('refreshing before it lands does not leave the discarded edit in the file', async () => {
+    openFilePanel();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh from file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh and discard' }));
+    await pass(100);
+    expect(inApp(container)).toEqual({ 0: 1 });
+    releaseHeld(handle);
+    await settledAs({ 0: 1 });
+  });
+  test('an edit saved before it lands is saved again after it', async () => {
+    const stuck = handle.state.held.splice(0);
+    handle.state.hold = false;
+    typeHours(container, 2, 3);
+    await settledAs({ 0: 1, 1: 2, 2: 3 });
+    stuck.forEach((resolve) => resolve());
+    await settledAs({ 0: 1, 1: 2, 2: 3 });
+  });
 });

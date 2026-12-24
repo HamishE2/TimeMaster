@@ -104,14 +104,11 @@ async function askForAccess(handle, permissionTimeoutMs) {
   }
 }
 
-// Reads an attached file for a click on "Refresh from file", asking for access
-// first when the browser has forgotten it. `canSave` says whether later edits
+// Asks to read an attached file again for a click on "Refresh from file", when
+// the browser has forgotten its permission. Resolves to whether later edits
 // can be saved without asking again.
-export async function refreshHandle(
-  handle,
-  { permissionTimeoutMs = PERMISSION_TIMEOUT_MS } = {},
-) {
-  const canSave = await askForAccess(handle, permissionTimeoutMs);
+export async function allowRefresh(handle) {
+  const canSave = await askForAccess(handle, PERMISSION_TIMEOUT_MS);
   if (
     !canSave &&
     (await withTimeout(
@@ -123,9 +120,11 @@ export async function refreshHandle(
     throw new Error(
       `TimeMaster needs your permission to open ${handle.name}. Choose Refresh from file again and allow it.`,
     );
-  return { ...(await readHandle(handle)), canSave };
+  return canSave;
 }
 
+// Picks a file to open: its handle, still to be read, or its content where the
+// browser gives no handle.
 export async function openBackup() {
   if (supportsFileSystemAccess()) {
     const [handle] = await window.showOpenFilePicker({
@@ -140,7 +139,7 @@ export async function openBackup() {
     // Picking a file only lets the page read it. Ask to save to it now, while
     // the browser still counts this as a click: autosave cannot ask later.
     const canSave = await askForAccess(handle, PERMISSION_TIMEOUT_MS);
-    return { ...(await readHandle(handle)), canSave };
+    return { handle, canSave };
   }
 
   return new Promise((resolve, reject) => {
@@ -203,6 +202,7 @@ export class FilePermissionError extends Error {
 // `interactive` must only be true while handling a click: browsers refuse (or
 // silently ignore) permission prompts without a user gesture, so an autosave
 // reports FilePermissionError instead of asking.
+// A write that times out can still land later; `onLate` is told when it does.
 export async function writeHandle(
   handle,
   data,
@@ -210,6 +210,7 @@ export async function writeHandle(
     timeoutMs = FILE_TIMEOUT_MS,
     permissionTimeoutMs = PERMISSION_TIMEOUT_MS,
     interactive = true,
+    onLate = null,
   } = {},
 ) {
   const step = (promise, ms = timeoutMs) => withTimeout(promise, ms, handle.name);
@@ -227,15 +228,14 @@ export async function writeHandle(
       throw new Error('Permission to write the TimeMaster file was not granted.');
   }
 
-  const writable = await step(handle.createWritable());
+  const writable = await step(handle.createWritable()),
+    writing = Promise.resolve()
+      .then(() => writable.write(JSON.stringify(data, null, 2)))
+      .then(() => writable.close());
   try {
-    await step(
-      Promise.resolve()
-        .then(() => writable.write(JSON.stringify(data, null, 2)))
-        .then(() => writable.close()),
-      timeoutMs * 2,
-    );
+    await step(writing, timeoutMs * 2);
   } catch (error) {
+    writing.then(() => onLate?.(new Date())).catch(() => {});
     // Leave the file as it was rather than half-written.
     Promise.resolve()
       .then(() => writable.abort?.())

@@ -524,7 +524,7 @@ test('held groups keep each row’s place with its latest hours and drop deleted
 });
 }
 {
-const {isNewerSession,oneTabAtATime,restoreSession,sameFile}=await import('../src/lib/session.js');
+const {isNewerSession,oneAtATime,restoreSession,sameFile}=await import('../src/lib/session.js');
 test('a stored copy is newer only when it has a revision this tab never saw',()=>{
   assert.equal(isNewerSession(null,[]),false);
   assert.equal(isNewerSession({data:{}},['a']),false);
@@ -543,8 +543,8 @@ test('sessions stored before revisions restore with their data, file and saved s
 });
 await asyncTest('file saves still run, once, where the browser has no locks',async()=>{
   let runs=0;
-  assert.equal(await oneTabAtATime(async()=>{runs+=1;return 'saved'}),'saved');
-  await assert.rejects(oneTabAtATime(async()=>{runs+=1;throw new Error('disk')}),/disk/);
+  assert.equal(await oneAtATime(async()=>{runs+=1;return 'saved'}),'saved');
+  await assert.rejects(oneAtATime(async()=>{runs+=1;throw new Error('disk')}),/disk/);
   assert.equal(await sameFile({isSameEntry:async()=>true},{}),true);
   assert.equal(await sameFile({isSameEntry:async()=>{throw new Error('gone')}},{}),false);
   assert.ok(runs>=2);

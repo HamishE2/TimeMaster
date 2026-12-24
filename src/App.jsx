@@ -19,11 +19,12 @@ import {
 import {
   FILE_PERMISSION_CODE,
   FilePermissionError,
+  allowRefresh,
   backupPayload,
   chooseNewBackupHandle,
   downloadBackup,
   openBackup,
-  refreshHandle,
+  readHandle,
   supportsFileSystemAccess,
   workspaceSignature,
   writeHandle,
@@ -31,7 +32,7 @@ import {
 import { loadSessionFromIdb, saveSessionToIdb } from './lib/idb.js';
 import {
   isNewerSession,
-  oneTabAtATime,
+  oneAtATime,
   openTabChannel,
   restoreSession,
   sameFile,
@@ -917,6 +918,8 @@ export default function App() {
       // Opened for reading only: saving waits for Save now, which can ask.
       const paused = Boolean(result.handle) && !result.canSave;
       const signature = workspaceSignature(result.data);
+      // Nothing still waiting to be saved belongs to this workspace.
+      clearTimeout(autoSaveTimer.current);
       fileGeneration.current += 1;
       lostFileName.current = null;
       setSavedFileSignature(signature);
@@ -935,15 +938,40 @@ export default function App() {
     },
     [resetData],
   );
+  // A save given up on landed after all, over whatever the file held by then.
+  // Saying so makes anything newer here count as unsaved, so it saves again.
+  const landedLate = useCallback(async (handle, signature, landedAt) => {
+    if (!(await sameFile(shown.current.file, handle))) return;
+    setSavedFileSignature(signature);
+    setLastSavedAt(landedAt);
+  }, []);
+  // Reads or replaces a file. When it is the attached one, that waits for a
+  // save still writing to it, which would otherwise land afterwards.
+  const betweenSaves = async (handle, task) =>
+    (await sameFile(file, handle)) ? oneAtATime(task) : task();
+  const loadHandle = (handle, canSave) =>
+    betweenSaves(handle, async () => {
+      const result = { ...(await readHandle(handle)), canSave };
+      return { name: result.name, paused: attachLoadedFile(result) };
+    });
   const doOpenFile = async () => {
     try {
-      const result = await openBackup(),
-        paused = attachLoadedFile(result);
+      const picked = await openBackup();
+      if (picked.handle) {
+        const { name, paused } = await loadHandle(
+          picked.handle,
+          picked.canSave,
+        );
+        setNotice({
+          type: 'success',
+          text: `Opened ${name}.${paused || ' Edits will save back to this file.'}`,
+        });
+        return;
+      }
+      attachLoadedFile(picked);
       setNotice({
         type: 'success',
-        text: result.handle
-          ? `Opened ${result.name}.${paused || ' Edits will save back to this file.'}`
-          : `Imported ${result.name}. Direct saving requires Chrome or Edge.`,
+        text: `Imported ${picked.name}. Direct saving requires Chrome or Edge.`,
       });
     } catch (error) {
       if (error?.name !== 'AbortError')
@@ -982,7 +1010,11 @@ export default function App() {
       const handle = await chooseNewBackupHandle(fileName || undefined),
         payload = backupPayload(data.projects, data.settings),
         signature = workspaceSignature(payload),
-        savedAt = await writeHandle(handle, payload);
+        savedAt = await betweenSaves(handle, () =>
+          writeHandle(handle, payload, {
+            onLate: (landedAt) => landedLate(handle, signature, landedAt),
+          }),
+        );
       fileGeneration.current += 1;
       lostFileName.current = null;
       setSavedFileSignature(signature);
@@ -1020,22 +1052,25 @@ export default function App() {
         payload = backupPayload(data.projects, data.settings),
         signature = workspaceSignature(payload);
       try {
-        const savedAt = await oneTabAtATime(async () => {
+        const savedAt = await oneAtATime(async () => {
+          // The file was refreshed or replaced while this save waited.
+          if (generation !== fileGeneration.current) return null;
           // Another tab may have saved newer work than this one holds.
           const session = await loadSessionFromIdb().catch(() => null);
           if (isNewerSession(session, known.current)) return null;
           return writeHandle(file, payload, {
             // Only a click may raise the browser's permission prompt.
             interactive: notify,
+            onLate: (landedAt) => landedLate(file, signature, landedAt),
           });
         });
+        // Another file was attached while this one was writing.
+        if (generation !== fileGeneration.current) return false;
         if (!savedAt) {
           setFileStatus('dirty');
           await showNewerSession();
           return false;
         }
-        // Another file was attached while this one was writing.
-        if (generation !== fileGeneration.current) return false;
         setSavedFileSignature(signature);
         saveBlocked.current = false;
         setLastSavedAt(savedAt);
@@ -1071,16 +1106,16 @@ export default function App() {
         }
       }
     },
-    [data, file, showNewerSession],
+    [data, file, landedLate, showNewerSession],
   );
   const doRefreshFile = async () => {
     if (!file) return;
     try {
-      const result = await refreshHandle(file),
-        paused = attachLoadedFile(result);
+      const canSave = await allowRefresh(file),
+        { name, paused } = await loadHandle(file, canSave);
       setNotice({
         type: 'success',
-        text: `Refreshed from ${result.name}.${paused}`,
+        text: `Refreshed from ${name}.${paused}`,
       });
     } catch (error) {
       setNotice({
