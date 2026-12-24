@@ -410,3 +410,53 @@ test('importing one week of plans changes only that week',()=>{
   assert.deepEqual([PREV,W,NEXT].map((w)=>weeklyPlan(saved,w)),[10,4,10]);
 });
 }
+{
+const M=await import('../src/lib/activityMatch.js');
+const Q=await import('../src/lib/quickEntry.js');
+const U=await import('../src/lib/utils.js');
+const docs=[{id:'qrg',name:'Quick reference guides (QRGs)'},{id:'ug',name:'User guide'},{id:'faq',name:'FAQ'}];
+test('H:MM time named for two costings is shared, not given to one',()=>{
+  for(const time of ['1:20','0:40','0:10','2:50','7:35']){
+    const total=parseHours(time).value,{split}=M.resolveEntryActivities('QRG and user guide',docs,null,total);
+    assert.deepEqual(Object.keys(split).sort(),['qrg','ug'],time);
+    assert.ok(Math.abs(split.qrg-split.ug)<0.02,time);
+    assert.ok(Math.abs(split.qrg+split.ug-total)<1e-9,time);
+  }
+  const three=M.resolveEntryActivities('QRG, user guide and FAQ',docs,null,parseHours('1:20').value).split;
+  assert.equal(Object.keys(three).length,3);
+});
+const head='TimeCode,Task,M13 Jul,T14 Jul,W15 Jul,T16 Jul,F17 Jul,Total Logged Hours';
+const days=(...rows)=>parseCSV([head,'Project Alpha,,,,,,,',...rows].join('\n')).projects[0];
+test('a timesheet import leaves blank days blank',()=>{
+  const p=days(',Delivery,1:00,2:00,,,,3:00');
+  assert.deepEqual(p.dailyHours,{0:1,1:2});
+  assert.equal(p.totalHours,3);
+  assert.deepEqual(days(',Delivery,,2:00,,1:30,,3:30').dailyHours,{1:2,3:1.5});
+  assert.deepEqual(days(',Delivery,,,,,4:00,4:00').dailyHours,{4:4});
+  // Only a total: it belongs to no day.
+  assert.deepEqual(days(',Delivery,,,,,,3:00').dailyHours,{});
+  assert.deepEqual(days(',Delivery,1:00,,,,1:00,2:00',',Review,,1:15,,,,1:15').dailyHours,{0:1,4:1,1:1.25});
+});
+test('a pasted row that sits one column off its headers is still read whole',()=>{
+  const right=days(',Delivery,,1:00,2:00,,,1:00,4:00');
+  assert.deepEqual(right.dailyHours,{0:1,1:2,4:1});
+  assert.equal(right.totalHours,4);
+  assert.deepEqual(days('Delivery,1:00,2:00,,,,3:00').dailyHours,{0:1,1:2});
+});
+test('quick entry refuses “today” on another week instead of picking a day',()=>{
+  const ctx={projects:[{id:'a',name:'Acme',entries:{}}],week:'2026-11-16',days:[0,1,2,3,4],leave:[],capacityByDay:[7.6,7.6,7.6,7.6,7.6]};
+  const run=(text,todayIndex)=>Q.resolveQuickEntry(Q.parseQuickEntry(text),{...ctx,todayIndex});
+  assert.match(run('2h acme today',null).error,/“today” only works on the current week/);
+  assert.equal(run('2h acme today',3).ops[0].day,3);
+  assert.equal(run('2h acme yesterday',3).ops[0].day,2);
+  assert.equal(run('2h acme',null).ops[0].day,0);
+});
+test('an hours box is changed only when its text is',()=>{
+  const value=parseHours('1:20').value;
+  assert.equal(U.hoursTextChanged('1.33',value),false);
+  assert.equal(U.hoursTextChanged('',undefined),false);
+  assert.equal(U.hoursTextChanged(' 1.33 ',value),false);
+  assert.equal(U.hoursTextChanged('1.5',value),true);
+  assert.equal(U.hoursTextChanged('',value),true);
+});
+}

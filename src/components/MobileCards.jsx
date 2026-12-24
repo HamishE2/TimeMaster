@@ -1,4 +1,10 @@
-import { DAY_NAMES, DAY_SHORT, EPSILON, fmt } from '../lib/utils.js';
+import {
+  DAY_NAMES,
+  DAY_SHORT,
+  EPSILON,
+  fmt,
+  hoursTextChanged,
+} from '../lib/utils.js';
 import { categoriseProjects } from '../lib/projectGrouping.js';
 import { hasPhases } from '../lib/tasks.js';
 import { projectSummary } from '../lib/projectSummary.js';
@@ -103,7 +109,11 @@ export default function MobileCards({
                               ? ''
                               : fmt(p.entries[week][d])
                           }
-                          onBlur={(e) => onEntry(p.id, week, d, e.target.value)}
+                          onBlur={(e) => {
+                            const text = e.target.value;
+                            if (hoursTextChanged(text, p.entries?.[week]?.[d]))
+                              onEntry(p.id, week, d, text);
+                          }}
                           placeholder={leave.includes(d) ? 'Leave' : '—'}
                         />
                       </label>
@@ -132,15 +142,11 @@ export default function MobileCards({
                               disabled={leave.includes(day)}
                               key={`${p.id}-${task.id}-mobile-${week}-${day}-${value ?? ''}`}
                               defaultValue={value == null ? '' : fmt(value)}
-                              onBlur={(event) =>
-                                onTaskEntry(
-                                  p.id,
-                                  task.id,
-                                  week,
-                                  day,
-                                  event.target.value,
-                                )
-                              }
+                              onBlur={(event) => {
+                                const text = event.target.value;
+                                if (hoursTextChanged(text, value))
+                                  onTaskEntry(p.id, task.id, week, day, text);
+                              }}
                               placeholder={leave.includes(day) ? 'Leave' : '—'}
                             />
                           </label>

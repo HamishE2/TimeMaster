@@ -1,4 +1,4 @@
-import { fmt, parseHours } from '../lib/utils.js';
+import { fmt, hoursTextChanged, parseHours } from '../lib/utils.js';
 
 // One hours box on the desktop timesheet. It stays a plain input so Tab-flow
 // is instant; the table's EntryPopover anchors to it on focus for the note.
@@ -28,7 +28,7 @@ export default function EntryCell({
         data-entry={`${projectId}|${taskId ?? ''}|${day}`}
         onBlur={(event) => {
           const raw = event.target.value;
-          if (raw.trim() === shown) return;
+          if (!hoursTextChanged(raw, value)) return;
           const parsed = parseHours(raw);
           // Zero clears the cell (and its note), like deleting the number.
           if (parsed.value === 0) {

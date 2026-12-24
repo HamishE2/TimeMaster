@@ -1,6 +1,7 @@
 // Editing and reusing projects in the running app: a save changes only what
 // the person changed, and never drops plans or logged time quietly.
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -165,4 +166,37 @@ test('unticking a phase with logged time asks first when reusing a project', asy
   finish('Create project');
   expect(latest()[0].taskEntries).toEqual({ d: { '2026-06-01': { 0: 3 } } });
   expect(isVisible(latest()[0], '2026-06-01')).toBe(true);
+});
+
+test('leaving an untouched hours box on a phone changes nothing', async () => {
+  const value = 4 / 3;
+  await open([
+    project({ entries: { [WEEK]: { 0: value } } }),
+    project({
+      id: 'q',
+      name: 'Rollout',
+      tasks: [GENERAL, { id: 'd', name: 'Discovery' }],
+      taskEntries: { d: { [WEEK]: { 0: value } } },
+    }),
+  ]);
+  const leave = async (name) => {
+    const box = document
+      .querySelector('.mobile-cards, .mobile-days')
+      .querySelector(`input[aria-label="${name}"]`);
+    expect(box.value).toMatch(/^(1\.33)?$/);
+    fireEvent.focus(box);
+    fireEvent.blur(box);
+    await act(async () => {});
+    expect(screen.queryByRole('button', { name: 'Save note' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Undo' }).disabled).toBe(true);
+  };
+  await leave('Intranet, General, Monday');
+  await leave('Intranet, General, Tuesday');
+  await leave('Rollout, Discovery, Monday');
+  fireEvent.click(screen.getByRole('button', { name: 'By day' }));
+  fireEvent.click(screen.getByRole('button', { name: /^Mon / }));
+  await leave('Monday, Intranet, General');
+  await leave('Monday, Rollout, Discovery');
+  expect(latest()[0].entries[WEEK][0]).toBe(value);
+  expect(latest()[1].taskEntries.d[WEEK][0]).toBe(value);
 });

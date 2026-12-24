@@ -1,5 +1,5 @@
 import { Fragment, useState } from 'react';
-import { DAY_NAMES, fmt, weekDates } from '../lib/utils.js';
+import { DAY_NAMES, fmt, hoursTextChanged, weekDates } from '../lib/utils.js';
 import { taskHoursForDay, taskLinesFor } from '../lib/taskLines.js';
 import { hasPhases } from '../lib/tasks.js';
 
@@ -69,9 +69,13 @@ export default function MobileDays({
                             ? ''
                             : fmt(project.entries[week][day])
                         }
-                        onBlur={(event) =>
-                          onEntry(project.id, week, day, event.target.value)
-                        }
+                        onBlur={(event) => {
+                          const text = event.target.value;
+                          if (
+                            hoursTextChanged(text, project.entries?.[week]?.[day])
+                          )
+                            onEntry(project.id, week, day, text);
+                        }}
                         placeholder={isLeave ? 'Leave' : '—'}
                       />
                     </label>
@@ -86,15 +90,11 @@ export default function MobileDays({
                           disabled={isLeave}
                           key={`${project.id}-${task.id}-day-${week}-${day}-${value ?? ''}`}
                           defaultValue={value == null ? '' : fmt(value)}
-                          onBlur={(event) =>
-                            onTaskEntry(
-                              project.id,
-                              task.id,
-                              week,
-                              day,
-                              event.target.value,
-                            )
-                          }
+                          onBlur={(event) => {
+                            const text = event.target.value;
+                            if (hoursTextChanged(text, value))
+                              onTaskEntry(project.id, task.id, week, day, text);
+                          }}
                           placeholder={isLeave ? 'Leave' : '—'}
                         />
                       </label>

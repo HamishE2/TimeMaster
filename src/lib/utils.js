@@ -85,6 +85,11 @@ export function fmt(value) {
     .replace(/\.00$/, '')
     .replace(/(\.\d)0$/, '$1');
 }
+// Whether the text left in an hours box differs from the hours it was showing.
+// The box shows rounded hours (1:20 reads 1.33), so an untouched box must not
+// be saved back over the exact time.
+export const hoursTextChanged = (text, value) =>
+  String(text ?? '').trim() !== (value == null ? '' : fmt(value));
 export function parseHours(value) {
   const s = String(value ?? '').trim();
   if (!s) return { value: null };
