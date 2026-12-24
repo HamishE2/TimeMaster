@@ -108,7 +108,7 @@ export function parseHours(value) {
   const n = Number(s);
   return n <= 24 ? { value: n } : { error: 'A day cannot exceed 24 hours.' };
 }
-const hasLoggedHours = (project, key) =>
+export const hasLoggedHours = (project, key) =>
   [project.entries, ...taskEntrySources(project)].some((entries) =>
     Object.values(entries?.[key] || {}).some((value) => hoursValue(value) > 0),
   );

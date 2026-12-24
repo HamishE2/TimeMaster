@@ -1,6 +1,8 @@
 import {
   EPSILON,
   getMonthKeyForWeek,
+  hasLoggedHours,
+  isVisible,
   shiftWeek,
   uuid,
   weeklyPlan,
@@ -56,7 +58,8 @@ const oneTimePlans = (fields, start) => {
   return plans;
 };
 
-// Runs a project as one-time from `start`, keeping what earlier weeks had.
+// Runs a project as one-time from `start`, keeping what earlier weeks had. A
+// later week that shows logged hours still shows them once the project ends.
 const applyOneTimeSchedule = (project, next, fields, start) => {
   applyMonthlyScope(project, next, 'onwards', start, null);
   next.resourcedHours = null;
@@ -67,7 +70,15 @@ const applyOneTimeSchedule = (project, next, fields, start) => {
   next.visibleOnwardsFrom = start;
   next.hiddenWeeks = (project.hiddenWeeks || []).filter((key) => key < start);
   next.hiddenOnwardsFrom = shiftWeek(start, oneTimeLength(fields));
-  return next;
+  return [...knownWeeks(next)]
+    .filter(
+      (key) =>
+        key >= next.hiddenOnwardsFrom &&
+        hasLoggedHours(next, key) &&
+        isVisible(project, key),
+    )
+    .sort()
+    .reduce(revealWeekRecord, next);
 };
 
 // The hours a one-time project was set up with, whichever of its weeks is on
