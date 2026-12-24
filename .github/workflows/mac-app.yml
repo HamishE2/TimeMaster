@@ -73,4 +73,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "TimeMaster for Mac (latest)" \
-            --notes "Built from ${GITHUB_SHA::7} on main. Unzip and move TimeMaster.app to Applications. If macOS says it can't check the app, right-click it and choose Open."
+            --notes "Built from ${GITHUB_SHA::7} on main. Unzip and move TimeMaster.app to Applications. If macOS won't open it, go to System Settings, Privacy & Security within an hour of trying, scroll down to Security and click Open Anyway."
