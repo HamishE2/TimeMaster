@@ -131,6 +131,7 @@ export default function App() {
     [week, setWeek] = useState(weekKeyFor(new Date())),
     [panel, setPanel] = useState(null),
     [edit, setEdit] = useState(null),
+    [reusing, setReusing] = useState(false),
     [focusPhase, setFocusPhase] = useState(null),
     [returnToManage, setReturnToManage] = useState(false),
     [removeTarget, setRemoveTarget] = useState(null),
@@ -356,9 +357,12 @@ export default function App() {
     shown.current = {
       file,
       week,
-      form: panel === 'project' || panel === 'settings',
+      // A new project typed from blank holds nothing older, so it can stay open.
+      form:
+        panel === 'settings' ||
+        (panel === 'project' && (Boolean(edit) || reusing)),
     };
-  }, [file, week, panel]);
+  }, [file, week, panel, edit, reusing]);
   const currentSignature = useMemo(() => workspaceSignature(data), [data]);
   useEffect(() => {
     latestSignature.current = currentSignature;
@@ -1856,6 +1860,7 @@ export default function App() {
           setReturnToManage(false);
         }}
         onSave={saveProject}
+        onReuse={setReusing}
         initial={edit}
         projects={data.projects}
         visibleProjects={visible}

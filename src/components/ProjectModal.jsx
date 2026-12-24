@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   fmt,
   getCategorizedProjects,
@@ -160,6 +160,7 @@ function ProjectSteps({
   focusPhase,
   onClose,
   onSave,
+  onReuse,
   initial,
   projects = [],
   visibleProjects = [],
@@ -172,6 +173,12 @@ function ProjectSteps({
   const [draft, setDraft] = useState(() => draftOf(initial, weekKey));
   const [startFrom, setStartFrom] = useState('blank');
   const [selectedExistingId, setSelectedExistingId] = useState(null);
+  // Tells the app while this form holds a saved project's details.
+  const reusing = selectedExistingId != null;
+  useEffect(() => {
+    onReuse?.(reusing);
+    return () => onReuse?.(false);
+  }, [onReuse, reusing]);
   const [openedDraft] = useState(draft);
   const [applyScope, setApplyScope] = useState(() =>
     initial

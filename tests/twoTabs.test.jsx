@@ -159,6 +159,54 @@ test('a form filled from the older copy closes instead of saving over newer work
   expect(second.container.querySelector('.modal')).toBeNull();
 });
 
+test('a new project being typed stays open when the other tab saves', async () => {
+  const first = await openTab(),
+    second = await openTab();
+  fireEvent.click(second.view.getByRole('button', { name: 'New project' }));
+  const name = () => second.view.getByLabelText('Project name');
+  fireEvent.change(name(), { target: { value: 'Rollout' } });
+  first.log(0, 3);
+  await waitFor(() => expect(second.hours(0)).toBe('3'));
+  await settle(100);
+  expect(name().value).toBe('Rollout');
+  expect(second.toast()).toBe('');
+  const step = (label) =>
+    fireEvent.click(
+      second.view.getByRole('button', { name: new RegExp(`^${label}, `) }),
+    );
+  step('Type');
+  step('Hours');
+  fireEvent.change(second.view.getByLabelText('Hours a week'), {
+    target: { value: '5' },
+  });
+  for (const label of ['Phases', 'Budget', 'Costings', 'Check']) step(label);
+  fireEvent.click(
+    within(second.container.querySelector('.cfg-form')).getByRole('button', {
+      name: 'Create project',
+    }),
+  );
+  // Saving it keeps the other tab's hours.
+  await waitFor(() => expect(store.session.data.projects).toHaveLength(2));
+  expect(storedHours()).toEqual({ 0: 3 });
+});
+
+test('a new project that reuses a saved one still closes', async () => {
+  const data = workspace(),
+    finished = { hiddenOnwardsFrom: '2026-06-15' };
+  data.projects.push({ ...data.projects[0], id: 'p2', name: 'Beta', ...finished });
+  store.session.data = backupPayload(data.projects, data.settings);
+  const first = await openTab(),
+    second = await openTab();
+  fireEvent.click(second.view.getByRole('button', { name: 'New project' }));
+  fireEvent.click(second.view.getByRole('radio', { name: /Reuse an existing/ }));
+  fireEvent.click(second.view.getByRole('radio', { name: /Beta/ }));
+  first.log(0, 3);
+  await waitFor(() =>
+    expect(second.toast()).toMatch(/form that was open here was closed/),
+  );
+  expect(second.container.querySelector('.cfg-form')).toBeNull();
+});
+
 test('a copy stored before this version still opens and saves in both tabs', async () => {
   expect(store.session.revision).toBeUndefined();
   const only = await openTab();
