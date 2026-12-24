@@ -369,6 +369,11 @@ test('showing a finished one-time project on one week does not make it permanent
   // A standard project still comes back for good.
   assert.equal(isVisible(ops.showProjectRecord({...baseProject,hiddenOnwardsFrom:PREV},W),LATER),true);
 });
+test('reusing a closed project opens it again and leaves other statuses alone',()=>{
+  const reused=(status)=>restoreProjectRecord({...baseProject,status},fields({status}),'onwards',W).status;
+  assert.deepEqual(['closed','on-hold','active'].map(reused),['active','on-hold','active']);
+  assert.equal(editProjectRecord(baseProject,fields({status:'closed'}),'keep',W).status,'closed');
+});
 test('a plan set from this week onwards leaves an unlimited past unlimited',()=>{
   const p={...baseProject,resourcedHours:null,entries:{[PREV]:{0:7.5,1:7.5}}};
   for(const saved of [editProjectRecord(p,fields(),'onwards',W),restoreProjectRecord(p,fields(),'onwards',W)]){

@@ -205,3 +205,24 @@ describe('finished one-time projects', () => {
     expect(weeklyPlan(saved, NEXT)).toBe(6);
   });
 });
+
+test('a closed project that is reused takes lines from its own row', async () => {
+  await open([
+    project({
+      status: 'closed',
+      tasks: [GENERAL, { id: 'd', name: 'Discovery' }],
+      hiddenOnwardsFrom: '2026-06-15',
+    }),
+  ]);
+  press('New project');
+  pick(/Reuse an existing/);
+  pick(/Intranet/);
+  for (const name of ['Type', 'Hours', 'Phases', 'Budget', 'Costings', 'Check'])
+    step(name);
+  finish('Create project');
+  expect(latest()[0].status).toBe('active');
+  fireEvent.click(table().getByRole('button', { name: 'add a task line' }));
+  pick(/^Discovery/);
+  finish('Add line');
+  expect(latest()[0].taskRows[WEEK]).toEqual(['d']);
+});

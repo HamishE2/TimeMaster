@@ -308,6 +308,8 @@ export function restoreProjectRecord(project, fields, scope, week) {
   const start = scope === 'next-onwards' ? shiftWeek(week, 1) : week;
   const next = commonFields(project, fields, week);
   next.archived = false;
+  // Reusing a closed project opens it again.
+  if (next.status === 'closed') next.status = 'active';
   // A one-time project runs again for the length chosen, then hides.
   if (fields.projectType === 'one-time')
     return applyOneTimeSchedule(project, next, fields, week);
