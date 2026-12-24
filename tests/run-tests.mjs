@@ -320,6 +320,7 @@ test('other people’s history is dropped: it never lands in spend, General or a
 {
 const ops=await import('../src/lib/projectOperations.js');
 const {importProjects}=await import('../src/lib/projectImport.js');
+const T=await import('../src/lib/timesheet.js');
 const W='2026-07-13',PREV='2026-07-06',NEXT='2026-07-20',LATER='2026-08-24';
 const fields=(extra={})=>({name:'Plans',hours:10,isBillable:true,monthly:null,historical:0,client:'New client',code:'',status:'active',color:'#000',projectType:'standard',durationWeeks:1,durationDays:0,remainderLimit:null,...extra});
 const oneTime=(extra={})=>fields({projectType:'one-time',hours:20,...extra});
@@ -373,6 +374,16 @@ test('reusing a closed project opens it again and leaves other statuses alone',(
   const reused=(status)=>restoreProjectRecord({...baseProject,status},fields({status}),'onwards',W).status;
   assert.deepEqual(['closed','on-hold','active'].map(reused),['active','on-hold','active']);
   assert.equal(editProjectRecord(baseProject,fields({status:'closed'}),'keep',W).status,'closed');
+});
+test('fill remaining shows a hidden project for that week only and never fills twice',()=>{
+  const settings={visibleDays:[0,1,2,3,4],leaveWeeks:{}},days=[0,1,2,3,4];
+  const fill=(p)=>T.fillRemainingRecord(p,W,days,[],[p].filter((x)=>isVisible(x,W)),settings);
+  for(const hidden of [{hiddenWeeks:[W,NEXT]},{hiddenOnwardsFrom:PREV}]){
+    const once=fill({...baseProject,entries:{[W]:{0:2}},...hidden});
+    assert.deepEqual(once.entries[W],{0:7.6,1:7.6,2:7.6,3:7.6,4:7.6});
+    assert.deepEqual([W,NEXT].map((w)=>isVisible(once,w)),[true,false]);
+    assert.deepEqual(fill(once).entries,once.entries);
+  }
 });
 test('a plan set from this week onwards leaves an unlimited past unlimited',()=>{
   const p={...baseProject,resourcedHours:null,entries:{[PREV]:{0:7.5,1:7.5}}};

@@ -63,7 +63,7 @@ import { downloadTimesheetCsv } from './lib/csvExport.js';
 import {
   matchingProjects,
   timesheetTotals,
-  developmentEntryUpdates,
+  fillRemainingRecord,
 } from './lib/timesheet.js';
 import { importProjects } from './lib/projectImport.js';
 import { categoriseProjects, holdGroups } from './lib/projectGrouping.js';
@@ -770,19 +770,9 @@ export default function App() {
       });
       return;
     }
-    const remaining = Math.max(0, totals.remaining);
-    if (!remaining) return;
-    const updates = developmentEntryUpdates(
-      pd,
-      week,
-      days,
-      leave,
-      visible,
-      data.settings,
-      remaining,
-    );
-    Object.entries(updates).forEach(([day, val]) =>
-      setEntry(pd.id, week, Number(day), Math.round(val * 100) / 100),
+    if (totals.remaining <= 0) return;
+    updateProjectById(pd.id, (project) =>
+      fillRemainingRecord(project, week, days, leave, visible, data.settings),
     );
     setNotice({
       type: 'success',

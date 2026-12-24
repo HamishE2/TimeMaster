@@ -226,3 +226,36 @@ test('a closed project that is reused takes lines from its own row', async () =>
   finish('Add line');
   expect(latest()[0].taskRows[WEEK]).toEqual(['d']);
 });
+
+describe('Fill remaining', () => {
+  const development = (extra) =>
+    project({
+      id: 'pd',
+      name: 'Professional Development',
+      resourcedHours: null,
+      ...extra,
+    });
+  const button = () => screen.getByRole('button', { name: 'Fill remaining' });
+  const FULL = { 0: 7.6, 1: 7.6, 2: 7.6, 3: 7.6, 4: 7.6 };
+  const boxes = (line) =>
+    table().getAllByRole('textbox', {
+      name: new RegExp(`^Professional Development, ${line}, `),
+    });
+
+  test('brings a hidden project back for the week and fills it once', async () => {
+    await open([
+      project(),
+      development({ hiddenWeeks: [WEEK, NEXT], entries: { [WEEK]: { 0: 2 } } }),
+    ]);
+    fireEvent.click(button());
+    const saved = latest()[1];
+    expect(saved.entries[WEEK]).toEqual(FULL);
+    expect(isVisible(saved, WEEK)).toBe(true);
+    expect(isVisible(saved, NEXT)).toBe(false);
+    expect(boxes('General')).toHaveLength(5);
+    expect(button().disabled).toBe(true);
+    press('Undo');
+    expect(latest()[1].entries[WEEK]).toEqual({ 0: 2 });
+    expect(isVisible(latest()[1], WEEK)).toBe(false);
+  });
+});

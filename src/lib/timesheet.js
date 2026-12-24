@@ -3,11 +3,13 @@ import {
   EPSILON,
   capacityFor,
   hoursValue,
+  isVisible,
   projectMetrics,
   weekKeyFor,
   weeklyResourcedHours,
   WEEKLY_RESOURCING_CAPACITY,
 } from './utils.js';
+import { revealWeekRecord, setEntryRecord } from './projectOperations.js';
 import { taskHoursForDay } from './taskLines.js';
 
 export function matchingProjects(visible, query, filter, week, leaveWeeks) {
@@ -104,6 +106,30 @@ export function developmentEntryUpdates(
     }
   }
   return updates;
+}
+
+// "Fill remaining": tops the week up to capacity on Professional Development.
+// Hidden that week, it is shown again for it, and any hours it already held
+// there count, so the week is never filled twice.
+export function fillRemainingRecord(pd, week, days, leave, visible, settings) {
+  const hidden = !isVisible(pd, week),
+    shown = hidden ? revealWeekRecord(pd, week) : pd,
+    counted = hidden ? [...visible, shown] : visible,
+    { remaining } = timesheetTotals(counted, week, settings, leave);
+  return Object.entries(
+    developmentEntryUpdates(
+      shown,
+      week,
+      days,
+      leave,
+      counted,
+      settings,
+      Math.max(0, remaining),
+    ),
+  ).reduce(
+    (project, [day, hours]) => setEntryRecord(project, week, day, hours),
+    shown,
+  );
 }
 
 // Weekly flex: a long day that makes up for shorter days in the same week is
