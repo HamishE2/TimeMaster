@@ -90,7 +90,7 @@ import {
   levelOf,
   rateLevelsOf,
 } from './lib/budget.js';
-import { entryNote, setEntryNoteRecord } from './lib/entryNotes.js';
+import { entryNote, saveEntryNoteRecord } from './lib/entryNotes.js';
 
 const empty = {
   schemaVersion: SCHEMA_VERSION,
@@ -324,13 +324,18 @@ export default function App() {
     )
       setNoteTarget({ projectId, taskId: null, week: wk, day: idx });
   };
-  const saveEntryNote = ({ projectId, taskId, week: wk, day }, text) =>
-    setData((d) => ({
-      ...d,
-      projects: d.projects.map((p) =>
-        p.id === projectId ? setEntryNoteRecord(p, taskId, wk, day, text) : p,
-      ),
-    }));
+  const saveEntryNote = ({ projectId, taskId, week: wk, day }, text, tag) =>
+    setData((d) => {
+      const project = d.projects.find((p) => p.id === projectId),
+        next =
+          project && saveEntryNoteRecord(project, taskId, wk, day, text, tag);
+      return next === project
+        ? d
+        : {
+            ...d,
+            projects: d.projects.map((p) => (p === project ? next : p)),
+          };
+    });
   // An explicit "which activity is this?" choice; null returns to matching.
   const tagEntryActivity = ({ projectId, taskId, week: wk, day }, activityId) =>
     setData((d) => ({
@@ -1409,8 +1414,12 @@ export default function App() {
                     totals={totals}
                     onEntry={setEntry}
                     onTaskEntry={setTaskEntry}
-                    onSaveNote={(projectId, taskId, wk, day, text) =>
-                      saveEntryNote({ projectId, taskId, week: wk, day }, text)
+                    onSaveNote={(projectId, taskId, wk, day, text, tag) =>
+                      saveEntryNote(
+                        { projectId, taskId, week: wk, day },
+                        text,
+                        tag,
+                      )
                     }
                     onUndo={undo}
                     onCheckpoint={checkpoint}

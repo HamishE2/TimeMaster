@@ -460,3 +460,17 @@ test('an hours box is changed only when its text is',()=>{
   assert.equal(U.hoursTextChanged('',value),true);
 });
 }
+{
+const N=await import('../src/lib/entryNotes.js');
+const W='2026-07-13';
+test('an entry card’s note is saved only on logged hours, with a costing pick the card kept',()=>{
+  const bare={...baseProject};
+  assert.equal(N.saveEntryNoteRecord(bare,null,W,0,'Kick-off','qrg'),bare);
+  const logged={...baseProject,entries:{[W]:{0:4}}};
+  const saved=N.saveEntryNoteRecord(logged,null,W,0,'Kick-off','qrg');
+  assert.equal(entryNote(saved,null,W,0),'Kick-off');
+  assert.equal(N.entryActivityTag(saved,null,W,0),'qrg');
+  // A pick made since wins over the one the card kept.
+  assert.equal(N.entryActivityTag(N.saveEntryNoteRecord(N.setActivityTagRecord(logged,null,W,0,'ug'),null,W,0,'Kick-off','qrg'),null,W,0),'ug');
+});
+}

@@ -116,15 +116,36 @@ export default function EntryPopover({
   });
 
   const lastSaved = useRef(saved);
+  // Clearing the hours drops the entry's note and costing pick, but this card
+  // still shows them. If hours come back while it is open, so do they.
+  const tag = entryActivityTag(project, taskId, week, day);
+  const keptTag = useRef(tag),
+    dropped = useRef(false);
+  useLayoutEffect(() => {
+    const noted = lastSaved.current.trim();
+    if (hours == null) {
+      if (noted ? !saved : keptTag.current && !tag) dropped.current = true;
+      return;
+    }
+    if (noted ? saved : tag) dropped.current = false;
+    if (!dropped.current) keptTag.current = tag;
+  });
   // Returns false when the note cannot be kept yet (no hours logged).
   const commitNote = () => {
-    const text = draftRef.current.trim();
-    if (text === lastSaved.current.trim()) return true;
+    const text = draftRef.current.trim(),
+      noted = lastSaved.current.trim();
+    if (text === noted && !dropped.current) return true;
+    const pick = dropped.current && (text || !noted) ? keptTag.current : null;
     // A note belongs to logged hours; without hours only clearing is allowed.
-    if (text && hoursIn(project, taskId, week, day) == null && !saved)
+    // It is still offered: hours typed just before this may not show here
+    // yet, and saving skips an entry that has none.
+    if (text && hours == null && !saved) {
+      onSaveNote(projectId, taskId, week, day, text, pick);
       return false;
+    }
     lastSaved.current = text;
-    onSaveNote(projectId, taskId, week, day, text);
+    dropped.current = false;
+    onSaveNote(projectId, taskId, week, day, text, pick);
     return true;
   };
   const commitRef = useRef(commitNote);

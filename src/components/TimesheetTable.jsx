@@ -727,9 +727,9 @@ export default function TimesheetTable({
               ),
           )}
           rootRef={tbodyRef}
-          onSaveNote={(projectId, taskId, wk, day, text) =>
+          onSaveNote={(projectId, taskId, wk, day, text, tag) =>
             onSaveNote
-              ? onSaveNote(projectId, taskId, wk, day, text)
+              ? onSaveNote(projectId, taskId, wk, day, text, tag)
               : onNote?.(projectId, taskId, wk, day)
           }
           onSetHours={setEntryHours}

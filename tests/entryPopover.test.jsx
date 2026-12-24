@@ -83,3 +83,81 @@ test('an entry on a costing that is over shows the Money card’s overage and st
   await act(async () => {});
   expect(latest().projects[0].notes.general[week][0]).toBe('QRG edits');
 });
+
+// Opens Monday's card on an entry with a note and a manual costing pick, then
+// clears the hours (which drops both from the entry).
+const clearNotedHours = async () => {
+  const data = session().data;
+  data.projects[0] = {
+    ...data.projects[0],
+    activities: [{ id: 'qrg', name: 'QRGs', amount: 500 }],
+    notes: { general: { [week]: { 0: 'Kick-off' } } },
+    activityTags: { general: { [week]: { 0: 'qrg' } } },
+  };
+  loadSessionFromIdb.mockResolvedValue({ weekKey: week, data });
+  render(<App />);
+  const cell = await cellFor('Audit, General, Monday');
+  fireEvent.focus(cell);
+  fireEvent.blur(cell, { target: { value: '' } });
+  await act(async () => {});
+  expect(latest().projects[0].notes.general).toBeUndefined();
+};
+const quickPick = (label) =>
+  fireEvent.click(
+    [...document.querySelectorAll('.entry-popover-picks button')].find(
+      (button) => button.textContent === label,
+    ),
+  );
+
+test('clearing the hours and picking new ones keeps the note and its costing', async () => {
+  await clearNotedHours();
+  expect(screen.getByRole('textbox', { name: 'Entry note' }).value).toBe(
+    'Kick-off',
+  );
+  quickPick('4');
+  await act(async () => {});
+  fireEvent.keyDown(await cellFor('Audit, General, Monday'), { key: 'Enter' });
+  await act(async () => {});
+  const [audit] = latest().projects;
+  expect(audit.entries[week][0]).toBe(4);
+  expect(audit.notes.general[week][0]).toBe('Kick-off');
+  expect(audit.activityTags.general[week][0]).toBe('qrg');
+});
+
+test('hours typed back while the card is open keep the note after Tab', async () => {
+  await clearNotedHours();
+  const cell = await cellFor('Audit, General, Monday');
+  act(() => cell.focus());
+  cell.value = '3';
+  fireEvent.keyDown(cell, { key: 'Tab' });
+  await act(async () => {});
+  const [audit] = latest().projects;
+  expect(audit.entries[week][0]).toBe(3);
+  expect(audit.notes.general[week][0]).toBe('Kick-off');
+});
+
+test('hours left cleared still take the note with them', async () => {
+  await clearNotedHours();
+  fireEvent.pointerDown(document.body);
+  await act(async () => {});
+  expect(document.querySelector('.entry-popover')).toBeNull();
+  const [audit] = latest().projects;
+  expect(audit.entries[week]).toBeUndefined();
+  expect(audit.notes.general).toBeUndefined();
+  expect(audit.activityTags.general).toBeUndefined();
+});
+
+test('a note emptied after the hours were cleared stays deleted', async () => {
+  await clearNotedHours();
+  fireEvent.change(screen.getByRole('textbox', { name: 'Entry note' }), {
+    target: { value: '' },
+  });
+  quickPick('4');
+  await act(async () => {});
+  fireEvent.keyDown(await cellFor('Audit, General, Monday'), { key: 'Enter' });
+  await act(async () => {});
+  const [audit] = latest().projects;
+  expect(audit.entries[week][0]).toBe(4);
+  expect(audit.notes?.general).toBeUndefined();
+  expect(audit.activityTags?.general).toBeUndefined();
+});
