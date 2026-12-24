@@ -449,9 +449,12 @@ test('closing the tab with unsaved changes asks first', async () => {
   expect(event.defaultPrevented).toBe(true);
   releaseHeld(handle);
   await savedStatus();
-  const after = new Event('beforeunload', { cancelable: true });
-  window.dispatchEvent(after);
-  expect(after.defaultPrevented).toBe(false);
+  // The status is drawn a moment before the warning is taken off the page.
+  await waitFor(() => {
+    const after = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(after);
+    expect(after.defaultPrevented).toBe(false);
+  });
 });
 
 test('a save that starts before React has applied the previous save is not mistaken for an outside change', async () => {
