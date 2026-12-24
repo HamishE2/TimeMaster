@@ -256,6 +256,42 @@ export function parseResourcingCSV(text) {
 
 // ─── Copy-paste Timesheet ───────────────────────────────────────────────
 
+/** Read a task row's days and total. A browser paste can put the whole row one
+ *  column to either side of its headers, so the row is lined up as a whole:
+ *  the side whose days add up to its total wins. A blank day stays blank
+ *  instead of borrowing the time in the column next to it. */
+function readTaskRow(row, dayCols, totalColIdx) {
+  const readings = [0, 1, -1].map((shift) => {
+    const days = {};
+    let sum = 0;
+    for (const col of dayCols) {
+      const cell = row[col.colIndex + shift]?.trim() || '';
+      // Off its own column, only a time counts, and never the row total.
+      if (shift && !/\d+:\d+/.test(cell)) continue;
+      const hours = parseHoursMins(cell);
+      if (!(hours > 0)) continue;
+      days[col.dayIndex] = (days[col.dayIndex] || 0) + hours;
+      sum += hours;
+    }
+    const total =
+      totalColIdx >= 0 ? parseHoursMins(row[totalColIdx + shift]?.trim()) : 0;
+    return { shift, days, sum, total };
+  });
+  const agreed = readings
+    .filter((r) => r.sum > 0 && Math.abs(r.sum - r.total) < 0.05)
+    .sort((a, b) => b.sum - a.sum)[0];
+  if (agreed) return agreed;
+  // No total to check against: the row's own columns, unless they are empty.
+  return (
+    readings.find(
+      (r) =>
+        r.sum > 0 &&
+        (!r.shift ||
+          !dayCols.some((col) => col.colIndex + r.shift === totalColIdx)),
+    ) || { days: {}, total: 0 }
+  );
+}
+
 export function parseTimesheetPaste(text) {
   const rows = parseCSVRows(text);
   if (rows.length < 2) return null;
@@ -344,10 +380,11 @@ export function parseTimesheetPaste(text) {
       }
     } else if (currentProject) {
       // It's a Task row
-      let taskTotal = 0;
+      const reading = readTaskRow(row, weekdayCols, totalColIdx);
+      let taskTotal = reading.total;
 
       // Look for total hours in the expected column first
-      if (totalColIdx >= 0 && row[totalColIdx]) {
+      if (!taskTotal && totalColIdx >= 0 && row[totalColIdx]) {
         taskTotal = parseHoursMins(row[totalColIdx]);
       }
       if (!taskTotal && totalColIdx >= 0 && row[totalColIdx + 1]) {
@@ -369,34 +406,8 @@ export function parseTimesheetPaste(text) {
         proj.totalHours = Math.round((proj.totalHours + taskTotal) * 100) / 100;
       }
 
-      // Parse daily values
-      for (const col of weekdayCols) {
-        let val = row[col.colIndex]?.trim();
-        if (
-          !val &&
-          row[col.colIndex + 1]?.trim() &&
-          /\d+:\d+/.test(row[col.colIndex + 1])
-        ) {
-          val = row[col.colIndex + 1].trim();
-        } else if (
-          !val &&
-          row[col.colIndex - 1]?.trim() &&
-          /\d+:\d+/.test(row[col.colIndex - 1])
-        ) {
-          val = row[col.colIndex - 1].trim();
-        }
-
-        if (val) {
-          const hours = parseHoursMins(val);
-          if (hours > 0) {
-            const proj = projectMap.get(currentProject);
-            if (proj) {
-              proj.dailyHours[col.dayIndex] =
-                (proj.dailyHours[col.dayIndex] || 0) + hours;
-            }
-          }
-        }
-      }
+      for (const [day, hours] of Object.entries(reading.days))
+        proj.dailyHours[day] = (proj.dailyHours[day] || 0) + hours;
     }
   }
 
