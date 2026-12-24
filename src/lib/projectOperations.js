@@ -530,9 +530,13 @@ export function placeTaskRecord(
 }
 
 export function showProjectRecord(project, targetWeek) {
-  // Shown again after its end, a one-time project stays for that week only.
-  const reopened =
-    project.projectType === 'one-time' ? shiftWeek(targetWeek, 1) : null;
+  // Shown again after its end, a one-time project comes back for that week only.
+  if (
+    project.projectType === 'one-time' &&
+    project.hiddenOnwardsFrom &&
+    project.hiddenOnwardsFrom <= targetWeek
+  )
+    return revealWeekRecord(project, targetWeek);
   return {
     ...project,
     archived: false,
@@ -542,9 +546,7 @@ export function showProjectRecord(project, targetWeek) {
     hiddenOnwardsFrom:
       project.hiddenOnwardsFrom && project.hiddenOnwardsFrom > targetWeek
         ? project.hiddenOnwardsFrom
-        : project.hiddenOnwardsFrom
-          ? reopened
-          : null,
+        : null,
     visibleOnwardsFrom:
       project.visibleOnwardsFrom && project.visibleOnwardsFrom > targetWeek
         ? targetWeek

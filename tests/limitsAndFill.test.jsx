@@ -155,3 +155,53 @@ test('the split box opens ready to save on 1:20', async () => {
     false,
   );
 });
+
+describe('finished one-time projects', () => {
+  const oneTime = (extra) =>
+    project({
+      projectType: 'one-time',
+      resourcedHours: null,
+      durationWeeks: 4,
+      durationDays: 0,
+      weeklyOverrides: {
+        '2026-06-29': 6,
+        '2026-07-06': 6,
+        [WEEK]: 6,
+        [NEXT]: 6,
+      },
+      visibleOnwardsFrom: '2026-06-29',
+      ...extra,
+    });
+
+  test('editing one that was removed early does not bring it back', async () => {
+    await open([oneTime({ hiddenOnwardsFrom: WEEK })]);
+    openManage();
+    press('Edit details');
+    type('Client', 'Contoso');
+    step('Check');
+    finish('Save changes');
+    const [saved] = latest();
+    expect(saved.client).toBe('Contoso');
+    expect(isVisible(saved, '2026-07-06')).toBe(true);
+    expect(isVisible(saved, WEEK)).toBe(false);
+    expect(isVisible(saved, NEXT)).toBe(false);
+  });
+
+  test('adding a line shows one on that week and no other', async () => {
+    await open([oneTime({ hiddenOnwardsFrom: '2026-07-27' })], '2026-08-17');
+    press('Add line');
+    step('Phase');
+    pick(/^General/);
+    finish('Add line');
+    const [saved] = latest();
+    const shown = ['2026-07-20', '2026-07-27', '2026-08-10', '2026-08-17'];
+    expect(shown.map((week) => isVisible(saved, week))).toEqual([
+      true,
+      false,
+      false,
+      true,
+    ]);
+    expect(isVisible(saved, '2026-08-24')).toBe(false);
+    expect(weeklyPlan(saved, NEXT)).toBe(6);
+  });
+});

@@ -363,6 +363,9 @@ test('showing a finished one-time project on one week does not make it permanent
   const shown=ops.showProjectRecord(ended,W);
   assert.equal(isVisible(shown,W),true);
   assert.equal(isVisible(shown,NEXT),false);
+  // Nor does it fill in the weeks between its end and that week.
+  assert.deepEqual([PREV,'2026-06-08'].map((w)=>isVisible(shown,w)),[false,false]);
+  assert.equal(isVisible(shown,'2026-06-01'),true);
   // A standard project still comes back for good.
   assert.equal(isVisible(ops.showProjectRecord({...baseProject,hiddenOnwardsFrom:PREV},W),LATER),true);
 });
