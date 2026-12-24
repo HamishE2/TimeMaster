@@ -385,6 +385,13 @@ test('fill remaining shows a hidden project for that week only and never fills t
     assert.deepEqual(fill(once).entries,once.entries);
   }
 });
+test('fill remaining adds to the phase its hours show in, on top of what it has',()=>{
+  const settings={visibleDays:[0,1],leaveWeeks:{}},phase={id:'c',name:'Courses'};
+  const p={...baseProject,tasks:[{id:'general',name:'General'},phase],taskEntries:{c:{[W]:{0:2}}}};
+  const saved=T.fillRemainingRecord(p,W,[0,1],[],[p],settings);
+  assert.deepEqual(saved.taskEntries,{c:{[W]:{0:7.6,1:7.6}}});
+  assert.deepEqual(saved.entries,{});
+});
 test('a plan set from this week onwards leaves an unlimited past unlimited',()=>{
   const p={...baseProject,resourcedHours:null,entries:{[PREV]:{0:7.5,1:7.5}}};
   for(const saved of [editProjectRecord(p,fields(),'onwards',W),restoreProjectRecord(p,fields(),'onwards',W)]){

@@ -258,4 +258,40 @@ describe('Fill remaining', () => {
     expect(latest()[1].entries[WEEK]).toEqual({ 0: 2 });
     expect(isVisible(latest()[1], WEEK)).toBe(false);
   });
+
+  test('fills the only phase, where the hours have a box', async () => {
+    await open([
+      development({
+        tasks: [GENERAL, { id: 'c', name: 'Courses' }],
+        taskEntries: { c: { [WEEK]: { 0: 2 } } },
+      }),
+    ]);
+    fireEvent.click(button());
+    const [saved] = latest();
+    expect(saved.taskEntries.c[WEEK]).toEqual(FULL);
+    expect(saved.entries[WEEK]).toBe(undefined);
+    expect(boxes('Courses')).toHaveLength(5);
+  });
+
+  test('asks which phase when more than one could take the hours', async () => {
+    const phases = [
+      { id: 'c', name: 'Courses' },
+      { id: 'r', name: 'Reading' },
+    ];
+    await open([development({ tasks: [GENERAL, ...phases] })]);
+    fireEvent.click(button());
+    expect(screen.getByRole('status').textContent).toMatch(/has phases/);
+    expect(latest()[0].entries).toEqual({});
+    expect(latest()[0].taskEntries).toEqual({});
+    cleanup();
+    // One of them on the week's sheet settles it.
+    await open([
+      development({
+        tasks: [GENERAL, ...phases],
+        taskRows: { [WEEK]: ['r'] },
+      }),
+    ]);
+    fireEvent.click(button());
+    expect(latest()[0].taskEntries).toEqual({ r: { [WEEK]: FULL } });
+  });
 });

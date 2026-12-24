@@ -65,6 +65,8 @@ import {
   timesheetTotals,
   fillRemainingRecord,
 } from './lib/timesheet.js';
+import { hasPhases } from './lib/tasks.js';
+import { onlyPhaseFor } from './lib/taskLines.js';
 import { importProjects } from './lib/projectImport.js';
 import { categoriseProjects, holdGroups } from './lib/projectGrouping.js';
 import CapacityModal from './components/CapacityModal.jsx';
@@ -771,6 +773,13 @@ export default function App() {
       return;
     }
     if (totals.remaining <= 0) return;
+    if (hasPhases(pd) && !onlyPhaseFor(pd, week)) {
+      setNotice({
+        type: 'error',
+        text: `${pd.name} has phases. Add one of them to this week before using Fill remaining.`,
+      });
+      return;
+    }
     updateProjectById(pd.id, (project) =>
       fillRemainingRecord(project, week, days, leave, visible, data.settings),
     );
