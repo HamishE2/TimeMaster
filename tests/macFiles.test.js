@@ -214,3 +214,60 @@ test('a save that fails reports it and leaves the file and folder as they were',
   expect(savedTheme()).toBe('before');
   expect([...disk.keys()]).toEqual([PATH]);
 });
+
+// Tauri rejects with plain strings, not Error objects.
+const failure = (code, text) =>
+  `failed to open file at path: ${PATH} with error: ${text} (os error ${code})`;
+test.each([
+  [failure(28, 'No space left on device'), /no space left/i],
+  [failure(2, 'No such file or directory'), /because its folder could not be found/],
+  [failure(13, 'Permission denied'), /not allowed to save/],
+  [failure(1, 'Operation not permitted'), /not allowed to save/],
+  [`forbidden path: ${PATH}`, /inside your home folder/],
+  ['something new', /TimeMaster\.json could not be saved: something new/],
+])('a failed save says what went wrong: %s', async (reason, expected) => {
+  window.__TAURI__.fs.writeTextFile = () => Promise.reject(reason);
+  const error = await writeHandle(reviveMacHandle({ macPath: PATH }), workspace, {
+    interactive: false,
+  }).catch((e) => e);
+  expect(error).toBeInstanceOf(Error);
+  expect(error.message).toMatch(expected);
+});
+
+test('a file that has gone says so when it is opened', async () => {
+  window.__TAURI__.fs.readTextFile = () =>
+    Promise.reject(failure(2, 'No such file or directory'));
+  await expect(readHandle(reviveMacHandle({ macPath: PATH }))).rejects.toThrow(
+    /TimeMaster\.json could not be found/,
+  );
+});
+
+test('files outside the home folder are refused when picked, not at each save', async () => {
+  window.__TAURI__.path = { homeDir: async () => '/Users/h' };
+  const outside = '/Volumes/USB/TimeMaster.json';
+  answers.push(outside, outside, '/Users/hannah/TimeMaster.json', PATH);
+  await expect(window.showOpenFilePicker()).rejects.toThrow(/home folder/);
+  await expect(window.showSaveFilePicker()).rejects.toThrow(/home folder/);
+  await expect(window.showOpenFilePicker()).rejects.toThrow(/home folder/);
+  const [handle] = await window.showOpenFilePicker();
+  expect(handle.name).toBe('TimeMaster.json');
+});
+
+test('an online-only file that never downloads gives the real reason', async () => {
+  // It has a size but takes up no room on this Mac.
+  window.__TAURI__.fs.stat = async () => ({ mtime: null, size: 900, blocks: 0 });
+  window.__TAURI__.fs.readTextFile = () => new Promise(() => {});
+  await expect(
+    readHandle(reviveMacHandle({ macPath: PATH }), 20),
+  ).rejects.toThrow(/stored online only/);
+});
+
+test('a downloaded file that stops responding does not blame a browser', async () => {
+  window.__TAURI__.fs.stat = async () => ({ mtime: null, size: 900, blocks: 8 });
+  window.__TAURI__.fs.readTextFile = () => new Promise(() => {});
+  const error = await readHandle(reviveMacHandle({ macPath: PATH }), 20).catch(
+    (e) => e,
+  );
+  expect(error).toBeInstanceOf(FileUnresponsiveError);
+  expect(error.message).not.toMatch(/browser|online only/);
+});

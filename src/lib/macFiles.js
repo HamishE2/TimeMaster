@@ -18,13 +18,43 @@ const JSON_FILTER = [{ name: 'TimeMaster JSON', extensions: ['json'] }];
 const baseName = (path) => path.split('/').pop();
 
 // An online-only OneDrive file can only be read once OneDrive downloads it;
-// with the OneDrive app closed the read times out (macOS error 60).
-function onlineOnlyError(error, path) {
-  const message = String(error?.message || error);
-  if (!/os error 60|timed out/i.test(message)) return error;
-  return new Error(
-    `${baseName(path)} is stored online only and could not be downloaded. Open the OneDrive app (and sign in if asked), or in Finder right-click the file and choose Always Keep on This Device, then try again.`,
-  );
+// with the OneDrive app closed the read stalls, then times out (macOS error
+// 60).
+const onlineOnlyText = (name) =>
+  `${name} is stored online only and could not be downloaded. Open the OneDrive app (and sign in if asked), or in Finder right-click the file and choose Always Keep on This Device, then try again.`;
+
+const outsideHomeText = (name) =>
+  `TimeMaster can only save to files inside your home folder, and ${name} is outside it. Move or copy the file there, such as into Documents or OneDrive, then open it again.`;
+
+// Tauri rejects with plain strings such as "failed to open file at path: …
+// (os error 28)". Turns one into an Error that says what went wrong.
+function fileError(error, path, action) {
+  const reason = String(error?.message || error);
+  const name = baseName(path);
+  const reading = action === 'open';
+  const code = Number(/os error (\d+)/i.exec(reason)?.[1]);
+  let text = `${name} could not be ${reading ? 'opened' : 'saved'}: ${reason}`;
+  if (reading && (code === 60 || /timed out/i.test(reason)))
+    text = onlineOnlyText(name);
+  else if (/forbidden path/i.test(reason)) text = outsideHomeText(name);
+  else if (code === 28)
+    text = `${name} could not be saved because there is no space left on the disk. Free up some space, then try again.`;
+  else if (code === 2)
+    text = reading
+      ? `${name} could not be found. It may have been moved, renamed or deleted.`
+      : `${name} could not be saved because its folder could not be found. It may have been moved, renamed or deleted. Put it back, or choose a new place from File.`;
+  else if (code === 1 || code === 13)
+    text = `TimeMaster is not allowed to ${action} ${name}. Check the file's permissions in Finder, and TimeMaster's access in System Settings under Privacy & Security.`;
+  return new Error(text, { cause: error });
+}
+
+// The app may only write inside the home folder. A file picked elsewhere can
+// be read but never saved back, so it is refused when it is picked.
+async function insideHome(path) {
+  const home = await window.__TAURI__.path?.homeDir().catch(() => null);
+  if (home && !path.startsWith(`${home.replace(/\/$/, '')}/`))
+    throw new Error(outsideHomeText(baseName(path)));
+  return path;
 }
 
 // A stalled disk call cannot be cancelled: it can still finish long after the
@@ -52,6 +82,7 @@ function replaceInOrder(path, order, isAborted, replace) {
 }
 
 function makeHandle(path) {
+  let onlineOnly = false;
   return {
     kind: 'file',
     name: baseName(path),
@@ -60,9 +91,16 @@ function makeHandle(path) {
       const { fs } = window.__TAURI__;
       let text, info;
       try {
-        [text, info] = await Promise.all([fs.readTextFile(path), fs.stat(path)]);
+        [text, info] = await Promise.all([
+          fs.readTextFile(path),
+          fs.stat(path).then((found) => {
+            // A size but no room taken on this Mac: not downloaded yet.
+            onlineOnly = found.size > 0 && found.blocks === 0;
+            return found;
+          }),
+        ]);
       } catch (error) {
-        throw onlineOnlyError(error, path);
+        throw fileError(error, path, 'open');
       }
       const mtime = info.mtime ? new Date(info.mtime).getTime() : Date.now();
       return {
@@ -71,6 +109,9 @@ function makeHandle(path) {
         text: async () => text,
       };
     },
+    // Why a read that never answered did not, when that is known.
+    stalledReadError: () =>
+      onlineOnly ? new Error(onlineOnlyText(baseName(path))) : null,
     // The app can always reach a file the person picked.
     async queryPermission() {
       return 'granted';
@@ -101,6 +142,8 @@ function makeHandle(path) {
               () => aborted,
               () => fs.rename(temp, path),
             );
+          } catch (error) {
+            throw fileError(error, path, 'save');
           } finally {
             // Not waited for, so a stalled disk cannot hold up the result.
             if (!landed) fs.remove(temp).catch(() => {});
@@ -150,7 +193,10 @@ export async function saveDownload(blob, name) {
       : undefined,
   });
   if (!path) return false;
-  await fs.writeTextFile(path, await blob.text());
+  const text = await blob.text();
+  await fs.writeTextFile(path, text).catch((error) => {
+    throw fileError(error, path, 'save');
+  });
   return true;
 }
 
@@ -176,7 +222,7 @@ export function installMacFilePickers() {
       filters: JSON_FILTER,
     });
     if (!path) throw abort();
-    return [makeHandle(path)];
+    return [makeHandle(await insideHome(path))];
   };
   window.showSaveFilePicker = async ({ suggestedName } = {}) => {
     const path = await dialog.save({
@@ -184,6 +230,6 @@ export function installMacFilePickers() {
       filters: JSON_FILTER,
     });
     if (!path) throw abort();
-    return makeHandle(path);
+    return makeHandle(await insideHome(path));
   };
 }
