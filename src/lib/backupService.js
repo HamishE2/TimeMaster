@@ -127,41 +127,50 @@ export async function checkUnchanged(handle, expected, timeoutMs = FILE_TIMEOUT_
 
 // Asks to read and save an attached file. Browsers only raise the prompt for a
 // click, and forget the answer once every TimeMaster tab is closed. Resolves
-// to whether saving is allowed.
-async function askForAccess(handle, permissionTimeoutMs) {
-  if (typeof handle.queryPermission !== 'function') return true;
+// to whether saving is allowed, and whether access may have come back just now:
+// it was asked for and given, or the question may still be answered.
+export async function askForAccess(handle) {
+  if (typeof handle.queryPermission !== 'function')
+    return { canSave: true, regained: false };
   const permission = { mode: 'readwrite' },
-    ask = (promise, ms) => withTimeout(promise, ms, handle.name);
+    allowed = async (promise, ms) =>
+      (await withTimeout(promise, ms, handle.name)) === 'granted';
   try {
-    return (
-      (await ask(handle.queryPermission(permission), FILE_TIMEOUT_MS)) ===
-        'granted' ||
-      (await ask(handle.requestPermission(permission), permissionTimeoutMs)) ===
-        'granted'
+    if (await allowed(handle.queryPermission(permission), FILE_TIMEOUT_MS))
+      return { canSave: true, regained: false };
+    const canSave = await allowed(
+      handle.requestPermission(permission),
+      PERMISSION_TIMEOUT_MS,
     );
-  } catch {
+    return { canSave, regained: canSave };
+  } catch (error) {
     // Refused, ignored or not available: the file may still be readable.
-    return false;
+    return {
+      canSave: false,
+      regained: error?.code === FILE_UNRESPONSIVE_CODE,
+    };
   }
 }
 
 // Asks to read an attached file again for a click on "Refresh from file", when
-// the browser has forgotten its permission. Resolves to whether later edits
-// can be saved without asking again.
+// the browser has forgotten its permission. Resolves as askForAccess does.
 export async function allowRefresh(handle) {
-  const canSave = await askForAccess(handle, PERMISSION_TIMEOUT_MS);
+  const access = await askForAccess(handle);
   if (
-    !canSave &&
+    !access.canSave &&
     (await withTimeout(
       handle.queryPermission({ mode: 'read' }),
       FILE_TIMEOUT_MS,
       handle.name,
     )) !== 'granted'
   )
-    throw new Error(
-      `TimeMaster needs your permission to open ${handle.name}. Choose Refresh from file again and allow it.`,
+    throw Object.assign(
+      new Error(
+        `TimeMaster needs your permission to open ${handle.name}. Choose Refresh from file again and allow it.`,
+      ),
+      { regained: access.regained },
     );
-  return canSave;
+  return access;
 }
 
 // Picks a file to open: its handle, still to be read, or its content where the
@@ -177,10 +186,7 @@ export async function openBackup() {
         },
       ],
     });
-    // Picking a file only lets the page read it. Ask to save to it now, while
-    // the browser still counts this as a click: autosave cannot ask later.
-    const canSave = await askForAccess(handle, PERMISSION_TIMEOUT_MS);
-    return { handle, canSave };
+    return { handle };
   }
 
   return new Promise((resolve, reject) => {
@@ -245,7 +251,8 @@ export class FilePermissionError extends Error {
 // reports FilePermissionError instead of asking.
 // A write that times out can still land later; `onLate` is told when it does.
 // `beforeWrite` runs once writing is allowed, told whether that had to be asked
-// for, and stops the write by throwing.
+// for, and stops the write by throwing. `onUnanswered` runs when the prompt was
+// left open so long that it may still be answered after this gives up.
 export async function writeHandle(
   handle,
   data,
@@ -255,6 +262,7 @@ export async function writeHandle(
     interactive = true,
     onLate = null,
     beforeWrite = null,
+    onUnanswered = null,
   } = {},
 ) {
   const step = (promise, ms = timeoutMs) => withTimeout(promise, ms, handle.name);
@@ -265,10 +273,14 @@ export async function writeHandle(
   if (asks) {
     if (!interactive || typeof handle.requestPermission !== 'function')
       throw new FilePermissionError(handle.name);
-    if (
-      (await step(handle.requestPermission(permission), permissionTimeoutMs)) !==
-      'granted'
-    )
+    const answer = await step(
+      handle.requestPermission(permission),
+      permissionTimeoutMs,
+    ).catch(async (error) => {
+      if (error?.code === FILE_UNRESPONSIVE_CODE) await onUnanswered?.();
+      throw error;
+    });
+    if (answer !== 'granted')
       throw new Error('Permission to write the TimeMaster file was not granted.');
   }
   await beforeWrite?.(asks);

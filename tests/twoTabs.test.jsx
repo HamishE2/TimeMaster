@@ -339,3 +339,124 @@ test('a file attached in one tab is attached in the other', async () => {
   await waitFor(() => expect(store.session.weekKey).toBe(NEXT));
   expect(store.session.fileHandle).toBe(handle);
 });
+
+// Access to the file has lapsed and another computer has logged 7h on Friday.
+// Getting access back in one tab gives it to the other tab too, whose own save
+// of the older copy is due 5 seconds after the edit.
+const steps = async (ms) => {
+  for (const end = Date.now() + ms; Date.now() < end; )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+      // Messages between tabs travel outside the fake clock.
+      await new Promise((resolve) => globalThis.setImmediate(resolve));
+    });
+};
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const fileHours = (handle) =>
+  JSON.parse(handle.state.text).projects[0].entries[WEEK] ?? {};
+const lapsedTabs = async ({ answer = 'granted', prompt, read }) => {
+  withLocks();
+  const handle = attach(),
+    theirs = workspace();
+  theirs.projects[0].entries = { [WEEK]: { 4: 7 } };
+  handle.state.text = JSON.stringify(
+    backupPayload(theirs.projects, theirs.settings),
+  );
+  let permission = 'prompt';
+  handle.isSameEntry = async (other) => other === handle;
+  handle.queryPermission = async () => permission;
+  handle.requestPermission = async () => {
+    await wait(prompt);
+    permission = answer;
+    return permission;
+  };
+  const getFile = handle.getFile;
+  handle.getFile = async () => {
+    if (permission !== 'granted')
+      throw new DOMException('Not allowed.', 'NotAllowedError');
+    await wait(read);
+    return getFile();
+  };
+  const first = await openTab(),
+    second = await openTab();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  first.log(0, 1);
+  await steps(1000);
+  fireEvent.click(first.view.getByTitle('Open file controls'));
+  const press = (name) =>
+    fireEvent.click(first.view.getAllByRole('button', { name }).at(-1));
+  return { handle, first, second, press };
+};
+afterEach(() => vi.useRealTimers());
+// When access comes back, in milliseconds after the edit, and how long the file
+// then takes to read.
+const TIMINGS = [
+  [2000, 20],
+  [4000, 1500],
+  [4900, 20],
+  [4900, 300],
+  [5000, 20],
+  [5100, 20],
+  [5100, 800],
+  [8000, 20],
+];
+
+for (const [at, read] of TIMINGS) {
+  test(`access back after ${at} ms, read in ${read} ms: Save now asks before any tab saves`, async () => {
+    const { handle, first, second, press } = await lapsedTabs({
+      prompt: at - 1000,
+      read,
+    });
+    press('Save now');
+    await steps(13000);
+    expect(first.container.textContent).toContain(
+      'Replace newer changes in the file?',
+    );
+    expect(second.container.textContent).not.toContain('Replace newer changes');
+    expect(fileHours(handle)).toEqual({ 4: 7 });
+    expect(handle.state.writes).toEqual([]);
+    // Editing in the other tab does not get round the question either.
+    second.log(1, 2);
+    await steps(7000);
+    expect(handle.state.writes).toEqual([]);
+    expect(second.status()).toBe('Save needs attention');
+    press('Replace the file');
+    await steps(3000);
+    expect(fileHours(handle)).toEqual({ 0: 1, 1: 2 });
+    expect(first.status()).toMatch(/^Saved /);
+    expect(second.status()).toMatch(/^Saved /);
+  });
+
+  test(`access back after ${at} ms, read in ${read} ms: Refresh shows what the file still holds`, async () => {
+    const { handle, first, second, press } = await lapsedTabs({
+      prompt: at - 1000,
+      read,
+    });
+    press('Refresh from file');
+    press('Refresh and discard');
+    await steps(13000);
+    expect(handle.state.writes).toEqual([]);
+    for (const tab of [first, second]) {
+      expect([tab.hours(0), tab.hours(4)]).toEqual(['', '7']);
+      expect(tab.status()).toMatch(/^Saved /);
+    }
+    second.log(1, 2);
+    await steps(2000);
+    expect(fileHours(handle)).toEqual({ 1: 2, 4: 7 });
+  });
+}
+
+for (const button of ['Save now', 'Refresh from file'])
+  test(`${button}: an access question answered after the app gave up still holds saving back`, async () => {
+    const { handle, second, press } = await lapsedTabs({
+      prompt: 65000,
+      read: 20,
+    });
+    press(button);
+    if (button !== 'Save now') press('Refresh and discard');
+    await steps(70000);
+    second.log(1, 2);
+    await steps(7000);
+    expect(handle.state.writes).toEqual([]);
+    expect(second.status()).toBe('Save needs attention');
+  });
