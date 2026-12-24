@@ -844,6 +844,19 @@ export default function App() {
     }
     doOpenFile();
   };
+  // Says a copy was exported only once it was: the Mac app's Save dialog can
+  // be cancelled or its write can fail. The same message left over from an
+  // earlier export goes too, or it would seem to be about this one.
+  const announceExport = async (exported, text) => {
+    const done = await exported;
+    setNotice((current) =>
+      done
+        ? { type: 'success', text }
+        : current?.text === text
+          ? null
+          : current,
+    );
+  };
   const saveAs = async () => {
     if (!supportsFileSystemAccess()) {
       downloadBackup(
@@ -1789,17 +1802,18 @@ export default function App() {
           needsAttention={fileStatus === 'error' || fileStatus === 'permission'}
           onSaveNow={() => saveAttachedFile({ notify: true })}
           onRefresh={refreshFile}
-          onExport={() => {
-            downloadBackup(backupPayload(data.projects, data.settings));
-            setNotice({ type: 'success', text: 'Exported a backup copy.' });
-          }}
-          onExportCsv={() => {
-            downloadTimesheetCsv(data.projects);
-            setNotice({
-              type: 'success',
-              text: 'Exported the complete timesheet as CSV.',
-            });
-          }}
+          onExport={() =>
+            announceExport(
+              downloadBackup(backupPayload(data.projects, data.settings)),
+              'Exported a backup copy.',
+            )
+          }
+          onExportCsv={() =>
+            announceExport(
+              downloadTimesheetCsv(data.projects),
+              'Exported the complete timesheet as CSV.',
+            )
+          }
           onManage={() => setPanel('manage')}
         />
       )}
