@@ -1058,27 +1058,58 @@ export default function App() {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
-  // The Mac app's window close skips beforeunload, so write pending edits to
-  // the attached file before the window goes.
+  // The Mac app's window close and Quit skip beforeunload, so write pending
+  // edits to the attached file before the window goes, and ask before closing
+  // when that fails.
+  const closing = useRef(false),
+    beforeMacClose = useRef(null);
   useEffect(() => {
-    if (!dirty || !isMacApp()) return;
-    let unlisten = null,
-      cancelled = false;
-    window.__TAURI__.window
-      .getCurrentWindow()
-      .onCloseRequested(async () => {
+    beforeMacClose.current = async (event) => {
+      if (closing.current) {
+        event.preventDefault();
+        return;
+      }
+      if (!dirty) return;
+      closing.current = true;
+      try {
         clearTimeout(autoSaveTimer.current);
         // Let a save that is already writing finish, then write the rest.
         for (let i = 0; saveInFlight.current && i < 100; i += 1)
           await new Promise((resolve) => setTimeout(resolve, 50));
-        if (!saveBlocked.current) await saveAttachedFile().catch(() => {});
-      })
+        if (!saveBlocked.current && (await saveAttachedFile())) return;
+        event.preventDefault();
+        const macWindow = window.__TAURI__.window.getCurrentWindow();
+        setConfirm({
+          title: 'Close without saving to the file?',
+          text: `${file.name} could not be saved, so it does not have your latest changes. They are kept in this app, which will try to save them again the next time it opens.`,
+          confirmLabel: 'Close anyway',
+          danger: true,
+          action: () => macWindow.destroy(),
+        });
+        // Quit also works while the window is minimised or behind others.
+        macWindow.unminimize().catch(() => {});
+        macWindow.setFocus().catch(() => {});
+      } finally {
+        closing.current = false;
+      }
+    };
+  }, [dirty, file, saveAttachedFile]);
+  // Always listening, not only while something is unsaved: once a page has
+  // listened, the app leaves closing to the page even after a reload, so a
+  // reloaded page that was not listening could never be closed.
+  useEffect(() => {
+    if (!isMacApp()) return;
+    let unlisten = null,
+      cancelled = false;
+    window.__TAURI__.window
+      .getCurrentWindow()
+      .onCloseRequested((event) => beforeMacClose.current(event))
       .then((stop) => (cancelled ? stop() : (unlisten = stop)));
     return () => {
       cancelled = true;
       unlisten?.();
     };
-  }, [dirty, saveAttachedFile]);
+  }, []);
 
   const saveStatusText =
     fileStatus === 'saving'

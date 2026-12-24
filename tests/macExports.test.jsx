@@ -22,6 +22,9 @@ beforeEach(async () => {
   tauri = {
     dialog: { save: vi.fn(), message: vi.fn(async () => {}) },
     fs: { writeTextFile: vi.fn(async () => {}) },
+    window: {
+      getCurrentWindow: () => ({ onCloseRequested: async () => () => {} }),
+    },
   };
   window.__TAURI__ = tauri;
   loadSessionFromIdb.mockResolvedValue({
