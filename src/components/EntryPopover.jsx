@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { DAY_NAMES, dayDate, fmt } from '../lib/utils.js';
 import { entryActivityTag, entryNote } from '../lib/entryNotes.js';
 import { hoursIn } from '../lib/quickEntry.js';
+import { COMMIT_OPEN_EDITS } from '../lib/openEdits.js';
 
 const WIDTH = 300;
 
@@ -158,9 +159,11 @@ export default function EntryPopover({
     };
     document.addEventListener('pointerdown', away, true);
     document.addEventListener('focusin', away);
+    document.addEventListener(COMMIT_OPEN_EDITS, away);
     return () => {
       document.removeEventListener('pointerdown', away, true);
       document.removeEventListener('focusin', away);
+      document.removeEventListener(COMMIT_OPEN_EDITS, away);
     };
   }, [onClose, rootRef]);
   // Moving to another cell saves this cell's draft.

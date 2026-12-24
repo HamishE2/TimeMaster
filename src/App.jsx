@@ -29,6 +29,7 @@ import {
   writeHandle,
 } from './lib/backupService.js';
 import { isMacApp } from './lib/macFiles.js';
+import { commitOpenEdits } from './lib/openEdits.js';
 import { loadSessionFromIdb, saveSessionToIdb } from './lib/idb.js';
 import ProjectModal from './components/ProjectModal.jsx';
 import ImportModal from './components/ImportModal.jsx';
@@ -202,7 +203,10 @@ export default function App() {
     // copy so the next visit still asks for that file again.
     lostFileName = useRef(null),
     lastSaved = useRef(null),
-    latestSignature = useRef(workspaceSignature(empty));
+    // The latest write to the browser copy; settles whether or not it worked.
+    sessionSave = useRef(Promise.resolve()),
+    latestSignature = useRef(workspaceSignature(empty)),
+    savedSignature = useRef('');
   const [saveRetry, setSaveRetry] = useState(0);
 
   useEffect(() => {
@@ -918,6 +922,7 @@ export default function App() {
         // Another file was attached while this one was writing.
         if (generation !== fileGeneration.current) return false;
         setSavedFileSignature(signature);
+        savedSignature.current = signature;
         saveBlocked.current = false;
         setLastSavedAt(savedAt);
         setFileStatus(
@@ -996,7 +1001,7 @@ export default function App() {
       // If the browser cannot store the file handle, the workspace is still
       // stored and this tab keeps saving through the handle it has; the next
       // visit asks for the file again.
-      saveSessionToIdb({
+      sessionSave.current = saveSessionToIdb({
         fileHandle: file,
         attachedName: file ? file.name : lostFileName.current,
         weekKey: week,
@@ -1062,29 +1067,63 @@ export default function App() {
   // edits to the attached file before the window goes, and ask before closing
   // when that fails.
   const closing = useRef(false),
-    beforeMacClose = useRef(null);
+    attached = useRef(null);
   useEffect(() => {
-    beforeMacClose.current = async (event) => {
+    attached.current = { file, save: saveAttachedFile };
+  }, [file, saveAttachedFile]);
+  useEffect(() => {
+    savedSignature.current = savedFileSignature;
+  }, [savedFileSignature]);
+  // Always listening, not only while something is unsaved: once a page has
+  // listened, the app leaves closing to the page even after a reload, so a
+  // reloaded page that was not listening could never be closed.
+  useEffect(() => {
+    if (!isMacApp()) return;
+    const macWindow = window.__TAURI__.window.getCurrentWindow();
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    // The app's own copy is quick, but never let it hold the window for long.
+    const keptInApp = () => Promise.race([sessionSave.current, pause(3000)]);
+    const saveEverything = async () => {
+      // Edits can still be made while a save runs, so go round again until
+      // there are none left to write.
+      for (let round = 0; round < 20; round += 1) {
+        commitOpenEdits();
+        await pause(0);
+        await keptInApp();
+        if (
+          !attached.current.file ||
+          latestSignature.current === savedSignature.current
+        )
+          return true;
+        clearTimeout(autoSaveTimer.current);
+        // Let a save that is already writing finish, then write the rest.
+        for (let i = 0; saveInFlight.current && i < 100; i += 1)
+          await pause(50);
+        if (saveBlocked.current || !(await attached.current.save()))
+          return false;
+      }
+      return false;
+    };
+    const beforeClose = async (event) => {
       if (closing.current) {
         event.preventDefault();
         return;
       }
-      if (!dirty) return;
       closing.current = true;
       try {
-        clearTimeout(autoSaveTimer.current);
-        // Let a save that is already writing finish, then write the rest.
-        for (let i = 0; saveInFlight.current && i < 100; i += 1)
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        if (!saveBlocked.current && (await saveAttachedFile())) return;
+        if (await saveEverything()) return;
         event.preventDefault();
-        const macWindow = window.__TAURI__.window.getCurrentWindow();
         setConfirm({
           title: 'Close without saving to the file?',
-          text: `${file.name} could not be saved, so it does not have your latest changes. They are kept in this app, which will try to save them again the next time it opens.`,
+          text: `${attached.current.file.name} could not be saved, so it does not have your latest changes. They are kept in this app, which will try to save them again the next time it opens.`,
           confirmLabel: 'Close anyway',
           danger: true,
-          action: () => macWindow.destroy(),
+          onceSaved: true,
+          action: async () => {
+            await keptInApp();
+            await macWindow.destroy();
+            setConfirm(null);
+          },
         });
         // Quit also works while the window is minimised or behind others.
         macWindow.unminimize().catch(() => {});
@@ -1093,23 +1132,21 @@ export default function App() {
         closing.current = false;
       }
     };
-  }, [dirty, file, saveAttachedFile]);
-  // Always listening, not only while something is unsaved: once a page has
-  // listened, the app leaves closing to the page even after a reload, so a
-  // reloaded page that was not listening could never be closed.
-  useEffect(() => {
-    if (!isMacApp()) return;
     let unlisten = null,
       cancelled = false;
-    window.__TAURI__.window
-      .getCurrentWindow()
-      .onCloseRequested((event) => beforeMacClose.current(event))
+    macWindow
+      .onCloseRequested(beforeClose)
       .then((stop) => (cancelled ? stop() : (unlisten = stop)));
     return () => {
       cancelled = true;
       unlisten?.();
     };
   }, []);
+  // A slow save can still work after that question appears. There is then
+  // nothing left to ask, so finish closing.
+  useEffect(() => {
+    if (confirm?.onceSaved && !dirty) confirm.action();
+  }, [confirm, dirty]);
 
   const saveStatusText =
     fileStatus === 'saving'
