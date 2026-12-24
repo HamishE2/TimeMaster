@@ -6,6 +6,7 @@ import {
   waitForMacPlugins,
 } from '../src/lib/macFiles.js';
 import {
+  FileUnresponsiveError,
   downloadBlob,
   readHandle,
   writeHandle,
@@ -35,6 +36,7 @@ beforeEach(() => {
         disk.set(to, disk.get(from));
         disk.delete(from);
       },
+      remove: async (p) => void disk.delete(p),
       stat: async () => ({ mtime: '2026-12-01T00:00:00Z' }),
     },
   };
@@ -122,4 +124,93 @@ test('an online-only OneDrive file gets a plain explanation', async () => {
   answers.push(PATH);
   const [handle] = await window.showOpenFilePicker();
   await expect(readHandle(handle)).rejects.toThrow(/stored online only/);
+});
+
+// Makes the first call to a disk command stall until released, like a disk or
+// a sync folder that stops answering. The call then finishes as it would have.
+function stallFirst(command) {
+  const { fs } = window.__TAURI__;
+  const run = fs[command];
+  let release, landed;
+  const stalled = new Promise((resolve) => (release = resolve));
+  const finished = new Promise((resolve) => (landed = resolve));
+  let calls = 0;
+  fs[command] = async (...args) => {
+    calls += 1;
+    if (calls > 1) return run(...args);
+    await stalled;
+    await run(...args);
+    landed();
+  };
+  return async () => {
+    release();
+    await finished;
+    // Let whatever follows the stalled call run too.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+}
+const themed = (theme) => ({ ...workspace, settings: { theme } });
+const savedTheme = () => JSON.parse(disk.get(PATH)).settings.theme;
+const quick = { interactive: false, timeoutMs: 20 };
+
+test('a save that stalls and finishes late never replaces a newer one', async () => {
+  const handle = reviveMacHandle({ macPath: PATH });
+  const finishStalled = stallFirst('writeTextFile');
+  await expect(
+    writeHandle(handle, themed('older'), quick),
+  ).rejects.toBeInstanceOf(FileUnresponsiveError);
+  await writeHandle(handle, themed('newer'), quick);
+  expect(savedTheme()).toBe('newer');
+  await finishStalled();
+  expect(savedTheme()).toBe('newer');
+  expect([...disk.keys()]).toEqual([PATH]);
+});
+
+test('a save stalled on its last step is never overtaken, then undone', async () => {
+  const handle = reviveMacHandle({ macPath: PATH });
+  const finishStalled = stallFirst('rename');
+  await expect(
+    writeHandle(handle, themed('older'), quick),
+  ).rejects.toBeInstanceOf(FileUnresponsiveError);
+  // The older save may still land, so a newer one must not report success
+  // until it can land after it.
+  await expect(
+    writeHandle(handle, themed('newer'), quick),
+  ).rejects.toBeInstanceOf(FileUnresponsiveError);
+  const newest = writeHandle(handle, themed('newest'), { interactive: false });
+  await finishStalled();
+  await newest;
+  expect(savedTheme()).toBe('newest');
+  expect([...disk.keys()]).toEqual([PATH]);
+});
+
+test('overlapping saves use separate temp files and the newest one wins', async () => {
+  const temps = [];
+  const { fs } = window.__TAURI__;
+  const write = fs.writeTextFile;
+  fs.writeTextFile = (p, text) => {
+    temps.push(p);
+    return write(p, text);
+  };
+  const finishStalled = stallFirst('writeTextFile');
+  // Two handles for one file, as when it is picked again during a save.
+  const older = writeHandle(reviveMacHandle({ macPath: PATH }), themed('older'));
+  const newer = writeHandle(reviveMacHandle({ macPath: PATH }), themed('newer'));
+  await newer;
+  await finishStalled();
+  await older;
+  expect(savedTheme()).toBe('newer');
+  expect(new Set(temps).size).toBe(2);
+  expect([...disk.keys()]).toEqual([PATH]);
+});
+
+test('a save that fails reports it and leaves the file and folder as they were', async () => {
+  disk.set(PATH, JSON.stringify(themed('before')));
+  window.__TAURI__.fs.rename = async () => {
+    throw new Error('disk full');
+  };
+  const handle = reviveMacHandle({ macPath: PATH });
+  await expect(writeHandle(handle, themed('after'))).rejects.toThrow('disk full');
+  expect(savedTheme()).toBe('before');
+  expect([...disk.keys()]).toEqual([PATH]);
 });

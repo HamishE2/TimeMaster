@@ -8,6 +8,7 @@
 //
 // A handle is stored in IndexedDB as plain data ({ kind, name, macPath }), and
 // reviveMacHandle turns it back into a working handle on the next launch.
+import { uuid } from './utils.js';
 
 export const isMacApp = () =>
   typeof window !== 'undefined' && Boolean(window.__TAURI__?.fs);
@@ -24,6 +25,30 @@ function onlineOnlyError(error, path) {
   return new Error(
     `${baseName(path)} is stored online only and could not be downloaded. Open the OneDrive app (and sign in if asked), or in Finder right-click the file and choose Always Keep on This Device, then try again.`,
   );
+}
+
+// A stalled disk call cannot be cancelled: it can still finish long after the
+// app has reported the save as failed and written a newer one. So each save
+// has its own temp file, and files are replaced one at a time, in the order
+// the saves began. A save that was given up on, or that a newer one has
+// already replaced, is dropped. While a replace is stuck, later saves to that
+// file wait (and time out) rather than report success it could then undo.
+let saveCount = 0;
+const replacing = new Map(); // path -> the last replace queued, settled or not
+const newestSaved = new Map(); // path -> order of the newest save in the file
+
+function replaceInOrder(path, order, isAborted, replace) {
+  const run = (replacing.get(path) ?? Promise.resolve()).then(async () => {
+    if (isAborted() || order < (newestSaved.get(path) ?? 0)) return false;
+    await replace();
+    newestSaved.set(path, order);
+    return true;
+  });
+  replacing.set(
+    path,
+    run.catch(() => {}),
+  );
+  return run;
 }
 
 function makeHandle(path) {
@@ -56,6 +81,7 @@ function makeHandle(path) {
     async createWritable() {
       let content = '';
       let aborted = false;
+      const order = (saveCount += 1);
       return {
         async write(chunk) {
           content += chunk;
@@ -65,9 +91,20 @@ function makeHandle(path) {
         async close() {
           if (aborted) return;
           const { fs } = window.__TAURI__;
-          const temp = `${path}.timemaster-saving`;
-          await fs.writeTextFile(temp, content);
-          await fs.rename(temp, path);
+          const temp = `${path}.timemaster-saving-${uuid()}`;
+          let landed = false;
+          try {
+            await fs.writeTextFile(temp, content);
+            landed = await replaceInOrder(
+              path,
+              order,
+              () => aborted,
+              () => fs.rename(temp, path),
+            );
+          } finally {
+            // Not waited for, so a stalled disk cannot hold up the result.
+            if (!landed) fs.remove(temp).catch(() => {});
+          }
         },
         async abort() {
           aborted = true;
