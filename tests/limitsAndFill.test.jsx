@@ -1,5 +1,6 @@
 // Limits, finished projects and Fill remaining in the running app.
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -52,6 +53,18 @@ const finish = (name) =>
   fireEvent.click(
     within(document.querySelector('.cfg-form')).getByRole('button', { name }),
   );
+// A real click: pressing the mouse moves focus first (which is what blurs a
+// field), unless the page prevents it, and only then does the click land.
+const FOCUSABLE = 'button, input, textarea, select';
+const click = (element) => {
+  if (fireEvent.mouseDown(element)) {
+    const target = element.closest(FOCUSABLE);
+    if (target) act(() => target.focus());
+    else act(() => document.activeElement.blur());
+  }
+  fireEvent.mouseUp(element);
+  fireEvent.click(element);
+};
 const editProject = () =>
   fireEvent.click(table().getByRole('button', { name: 'Intranet' }));
 const openManage = () =>
@@ -108,6 +121,47 @@ describe('choosing Unlimited', () => {
     step('Check');
     finish('Save changes');
     expect(latest()[0].monthlyResourcedHours).toBe(20);
+  });
+});
+
+describe('choosing Set hours without giving any', () => {
+  const blocked = (name) => {
+    step('Check');
+    finish(name);
+    // Still open and pointing at Hours, with nothing saved as Unlimited.
+    screen.getByRole('button', { name: 'Hours, needs fixing' });
+    step('Hours');
+    expect(
+      screen
+        .getByRole('radio', { name: /^Set hours/ })
+        .getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(screen.getByRole('alert').textContent).toMatch(/Hours must be/);
+    type('Hours a week', '12');
+    step('Check');
+    finish(name);
+    expect(latest()[0].resourcedHours).toBe(12);
+  };
+
+  test('does not save an edited project until hours are typed', async () => {
+    await open([project({ resourcedHours: null })]);
+    editProject();
+    step('Hours');
+    click(screen.getByRole('radio', { name: /^Set hours/ }));
+    click(screen.getByRole('heading', { name: /How many hours/ }));
+    blocked('Save changes');
+  });
+
+  test('does not create a new project until hours are typed', async () => {
+    await open([]);
+    press('New project');
+    type('Project name', 'Rollout');
+    step('Type');
+    step('Hours');
+    click(screen.getByRole('radio', { name: /^Unlimited/ }));
+    click(screen.getByRole('radio', { name: /^Set hours/ }));
+    for (const name of ['Phases', 'Budget', 'Costings']) step(name);
+    blocked('Create project');
   });
 });
 
@@ -227,6 +281,49 @@ describe('the Unlimited box in Manage projects', () => {
     fireEvent.click(boxes[1]);
     fireEvent.click(boxes[1]);
     expect(status(1)).toBe('unlimited');
+  });
+
+  test('shows what is saved after clicking away without giving hours', async () => {
+    await open([project({ resourcedHours: null })]);
+    openManage();
+    click(box());
+    expect(box().checked).toBe(false);
+    // The hours box is ready to type in.
+    expect(document.activeElement).toBe(hours());
+    click(screen.getByRole('heading', { name: 'Manage projects' }));
+    expect(latest()[0].resourcedHours).toBe(null);
+    expect(box().checked).toBe(true);
+    expect(hours().disabled).toBe(true);
+
+    // The same when the next click is on another field or the box itself.
+    click(box());
+    click(screen.getByLabelText('Project name'));
+    expect(box().checked).toBe(true);
+    // From the name field, where leaving it saves the row as well.
+    click(box());
+    expect(box().checked).toBe(false);
+    expect(document.activeElement).toBe(hours());
+    click(box());
+    expect(box().checked).toBe(true);
+    expect(latest()[0].resourcedHours).toBe(null);
+
+    // A name that is refused puts the whole row back.
+    const name = screen.getByLabelText('Project name');
+    click(name);
+    fireEvent.change(name, { target: { value: '' } });
+    click(box());
+    expect(box().checked).toBe(true);
+    click(name);
+    fireEvent.change(name, { target: { value: 'Rollout' } });
+    click(screen.getByRole('heading', { name: 'Manage projects' }));
+    expect(latest()[0].name).toBe('Rollout');
+    expect(box().checked).toBe(true);
+
+    click(box());
+    fireEvent.change(hours(), { target: { value: '12' } });
+    click(screen.getByRole('heading', { name: 'Manage projects' }));
+    expect(latest()[0].resourcedHours).toBe(12);
+    expect(box().checked).toBe(false);
   });
 
   test('ticks itself again when no hours are given', async () => {
